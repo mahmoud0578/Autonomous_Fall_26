@@ -1,0 +1,37 @@
+---
+controller_manager:
+  ros__parameters:
+    update_rate: 50  # Hz
+
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+
+    diff_drive_controller:
+      type: diff_drive_controller/DiffDriveController
+
+diff_drive_controller:
+  ros__parameters:
+    left_wheel_names:
+      - FL_Wheel_Joint
+      - BL_Wheel_Joint
+
+    right_wheel_names:
+      - FR_Wheel_Joint
+      - BR_Wheel_Joint
+
+    wheel_separation: 0.2773
+    wheel_radius: 0.0439
+
+    publish_rate: 50.0
+
+    base_frame_id: base_link
+    odom_frame_id: odom
+
+    # EKF (robot_localization) publishes the fused odom -> base_link transform
+    enable_odom_tf: false
+    use_stamped_vel: true
+
+    cmd_vel_timeout: 0.5
+
+    pose_covariance_diagonal: [0.001, 0.001, 0.001, 0.001, 0.001, 0.01]
+    twist_covariance_diagonal: [0.001, 0.001, 0.001, 0.001, 0.001, 0.01]
