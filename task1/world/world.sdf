@@ -1,0 +1,185 @@
+<?xml version="1.0" ?>
+<sdf version="1.8">
+
+  <world name="lane_world">
+
+    <!-- ====================================== -->
+    <!-- Gazebo Systems -->
+    <!-- ====================================== -->
+
+    <plugin
+      filename="gz-sim-physics-system"
+      name="gz::sim::systems::Physics">
+    </plugin>
+
+    <plugin
+      filename="gz-sim-user-commands-system"
+      name="gz::sim::systems::UserCommands">
+    </plugin>
+
+    <plugin
+      filename="gz-sim-scene-broadcaster-system"
+      name="gz::sim::systems::SceneBroadcaster">
+    </plugin>
+	
+	<plugin
+	  filename="gz-sim-sensors-system"
+	  name="gz::sim::systems::Sensors">
+	  <render_engine>ogre2</render_engine>
+	</plugin>
+
+    <!-- ====================================== -->
+    <!-- Sun -->
+    <!-- ====================================== -->
+
+    <light name="sun" type="directional">
+      <cast_shadows>false</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+
+      <diffuse>1 1 1 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+
+      <direction>-0.5 0.1 -1</direction>
+    </light>
+
+    <!-- ====================================== -->
+    <!-- ROAD -->
+    <!-- ====================================== -->
+
+    <model name="road">
+
+      <static>true</static>
+
+      <link name="road_link">
+
+        <!-- ROAD SURFACE -->
+
+        <visual name="road_visual">
+
+          <pose>0 0 0 0 0 0</pose>
+
+          <geometry>
+            <box>
+              <size>15 1 0.01</size>
+            </box>
+          </geometry>
+
+          <material>
+            <ambient>0.15 0.15 0.15 1</ambient>
+            <diffuse>0.2 0.2 0.2 1</diffuse>
+          </material>
+
+        </visual>
+
+        <collision name="road_collision">
+
+          <pose>0 0 0 0 0 0</pose>
+
+          <geometry>
+            <box>
+              <size>15 4 0.01</size>
+            </box>
+          </geometry>
+
+        </collision>
+
+      </link>
+
+    </model>
+
+    <!-- ====================================== -->
+    <!-- CENTER LANE LINE -->
+    <!-- ====================================== -->
+
+    <model name="center_lane">
+
+      <static>true</static>
+
+      <link name="center_link">
+
+        <visual name="center_visual">
+
+          <pose>0 0 0.011 0 0 0</pose>
+
+          <geometry>
+            <box>
+              <size>15 0.08 0.002</size>
+            </box>
+          </geometry>
+
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+          </material>
+
+        </visual>
+
+      </link>
+
+    </model>
+
+    <!-- ====================================== -->
+    <!-- LEFT LANE BORDER -->
+    <!-- ====================================== -->
+
+    <model name="left_lane_border">
+
+      <static>true</static>
+
+      <link name="left_link">
+
+        <visual name="left_visual">
+
+          <pose>0 0.5 0.011 0 0 0</pose>
+
+          <geometry>
+            <box>
+              <size>15 0.08 0.002</size>
+            </box>
+          </geometry>
+
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+          </material>
+
+        </visual>
+
+      </link>
+
+    </model>
+
+    <!-- ====================================== -->
+    <!-- RIGHT LANE BORDER -->
+    <!-- ====================================== -->
+
+    <model name="right_lane_border">
+
+      <static>true</static>
+
+      <link name="right_link">
+
+        <visual name="right_visual">
+
+          <pose>0 -0.5 0.011 0 0 0</pose>
+
+          <geometry>
+            <box>
+              <size>15 0.08 0.002</size>
+            </box>
+          </geometry>
+
+          <material>
+            <ambient>1 1 1 1</ambient>
+            <diffuse>1 1 1 1</diffuse>
+          </material>
+
+        </visual>
+
+      </link>
+
+    </model>
+
+  </world>
+
+</sdf>

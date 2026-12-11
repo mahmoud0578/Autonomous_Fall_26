@@ -1,0 +1,6 @@
+---
+controller_joint_names:
+  - FR_Wheel_Joint
+  - BR_Wheel_Joint
+  - FL_Wheel_Joint
+  - BL_Wheel_Joint
