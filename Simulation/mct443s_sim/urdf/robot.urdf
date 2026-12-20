@@ -321,18 +321,72 @@
     </plugin>
   </gazebo>
 
-  <!-- IMU Sensor -->
+  <!-- IMU Sensor (with realistic Gaussian noise + bias) -->
   <gazebo reference="imu_link">
     <sensor name="imu_sensor" type="imu">
       <always_on>true</always_on>
       <update_rate>50</update_rate>
       <topic>imu</topic>
       <gz_frame_id>imu_link</gz_frame_id>
+      <imu>
+        <angular_velocity>
+          <x>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.005</stddev>
+              <bias_mean>0.0005</bias_mean>
+              <bias_stddev>0.0002</bias_stddev>
+            </noise>
+          </x>
+          <y>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.005</stddev>
+              <bias_mean>0.0005</bias_mean>
+              <bias_stddev>0.0002</bias_stddev>
+            </noise>
+          </y>
+          <z>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.005</stddev>
+              <bias_mean>0.0005</bias_mean>
+              <bias_stddev>0.0002</bias_stddev>
+            </noise>
+          </z>
+        </angular_velocity>
+        <linear_acceleration>
+          <x>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.02</stddev>
+              <bias_mean>0.01</bias_mean>
+              <bias_stddev>0.005</bias_stddev>
+            </noise>
+          </x>
+          <y>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.02</stddev>
+              <bias_mean>0.01</bias_mean>
+              <bias_stddev>0.005</bias_stddev>
+            </noise>
+          </y>
+          <z>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.02</stddev>
+              <bias_mean>0.01</bias_mean>
+              <bias_stddev>0.005</bias_stddev>
+            </noise>
+          </z>
+        </linear_acceleration>
+      </imu>
       <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu" />
     </sensor>
   </gazebo>
 
-  <!-- Camera Sensor (Lane Detection) -->
+  <!-- Camera Sensor (Lane Detection, with mild Gaussian image noise) -->
   <gazebo reference="camera_link">
     <sensor name="camera_sensor" type="camera">
       <always_on>true</always_on>
@@ -349,6 +403,11 @@
           <near>0.02</near>
           <far>50.0</far>
         </clip>
+        <noise>
+          <type>gaussian</type>
+          <mean>0.0</mean>
+          <stddev>0.007</stddev>
+        </noise>
       </camera>
       <topic>camera/image_raw</topic>
     </sensor>
@@ -381,6 +440,11 @@
           <max>2.5</max>
           <resolution>0.01</resolution>
         </range>
+        <noise>
+          <type>gaussian</type>
+          <mean>0.0</mean>
+          <stddev>0.015</stddev>
+        </noise>
       </lidar>
     </sensor>
   </gazebo>
@@ -411,6 +475,11 @@
           <max>2.5</max>
           <resolution>0.01</resolution>
         </range>
+        <noise>
+          <type>gaussian</type>
+          <mean>0.0</mean>
+          <stddev>0.015</stddev>
+        </noise>
       </lidar>
     </sensor>
   </gazebo>
@@ -441,6 +510,11 @@
           <max>2.5</max>
           <resolution>0.01</resolution>
         </range>
+        <noise>
+          <type>gaussian</type>
+          <mean>0.0</mean>
+          <stddev>0.015</stddev>
+        </noise>
       </lidar>
     </sensor>
   </gazebo>
