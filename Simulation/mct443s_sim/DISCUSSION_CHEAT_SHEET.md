@@ -6,14 +6,18 @@ This sheet maps every rubric item and every question raised by the TA directly t
 
 ## 1. Motion Model (Differential Drive / Skid-Steer)
 - **State vector:** $\mathbf{x} = [x, y, \theta]^T$ (plus velocities $v_x, \omega_z$ in the EKF's 15-state vector, constrained to 2D by `two_d_mode: true`).
-- **Control inputs:** Linear velocity $v$ and angular velocity $\omega$ (or left/right wheel speeds $\omega_L, \omega_R$):
+- **Control inputs:** Linear velocity $v$ and angular velocity $\omega$ (or left/right wheel speeds $`\omega_L, \omega_R`$):
+
   $$v = \frac{r}{2}(\omega_R + \omega_L), \qquad \omega = \frac{r}{b}(\omega_R - \omega_L)$$
+
   where wheel radius $r = 0.0439\text{ m}$ and wheel separation $b = 0.2773\text{ m}$ (`config/joint_controller.yaml`).
 - **Discrete-time kinematics:**
+
   $$x_{k+1} = x_k + v_k \cos(\theta_k)\,\Delta t$$
   $$y_{k+1} = y_k + v_k \sin(\theta_k)\,\Delta t$$
   $$\theta_{k+1} = \theta_k + \omega_k\,\Delta t$$
-- **Outputs:** Filtered pose $(x, y, \theta)$ and body twist $(v_x, \omega_z)$ published on `/odometry/filtered` (and smoothed on `/odometry/filtered_clean`).
+
+- **Outputs:** Filtered pose $`(x, y, \theta)`$ and body twist $`(v_x, \omega_z)`$ published on `/odometry/filtered` (and smoothed on `/odometry/filtered_clean`).
 
 ---
 
@@ -32,9 +36,9 @@ Where noise enters the real system and our simulation (`urdf/robot.urdf` + `conf
 ---
 
 ## 3. State Estimation: Extended Kalman Filter (`ekf_filter_node`)
-- **Why EKF?** Raw wheel odometry drifts badly during 4-wheel skid-steer turns (wheel slip overestimates yaw and corrupts $(x, y)$). The IMU has gyro noise/drift. EKF fuses both probabilistically using a **Predict → Update** cycle:
-  1. **Predict:** Propagate state $\hat{\mathbf{x}}_{k|k-1} = f(\hat{\mathbf{x}}_{k-1}, \mathbf{u}_k)$ and covariance $P_{k|k-1} = F_k P_{k-1} F_k^T + Q$.
-  2. **Update:** Compute Kalman gain $K_k = P_{k|k-1} H_k^T (H_k P_{k|k-1} H_k^T + R)^{-1}$, then correct $\hat{\mathbf{x}}_k$ and $P_k$.
+- **Why EKF?** Raw wheel odometry drifts badly during 4-wheel skid-steer turns (wheel slip overestimates yaw and corrupts $`(x, y)`$). The IMU has gyro noise/drift. EKF fuses both probabilistically using a **Predict → Update** cycle:
+  1. **Predict:** Propagate state $`\hat{\mathbf{x}}_{k|k-1} = f(\hat{\mathbf{x}}_{k-1}, \mathbf{u}_k)`$ and covariance $`P_{k|k-1} = F_k P_{k-1} F_k^T + Q`$.
+  2. **Update:** Compute Kalman gain $`K_k = P_{k|k-1} H_k^T (H_k P_{k|k-1} H_k^T + R)^{-1}`$, then correct $`\hat{\mathbf{x}}_k`$ and $`P_k`$.
 - **Key parameters in `config/ekf.yaml`:**
   - `odom0_config`: Fuses **ONLY $v_x$** (forward body velocity). We intentionally exclude wheel-odom `x, y, yaw` so skid-steer turn slip never corrupts position or heading.
   - `imu0_config`: Fuses **`yaw` and `vyaw` ($\omega_z$)** with `imu0_relative: true` to zero initial heading offset.
@@ -57,8 +61,10 @@ Where noise enters the real system and our simulation (`urdf/robot.urdf` + `conf
 ## 5. Control + State Estimation Integration
 - **Task 1 (`motion_controller_node.py`):**
   - Combines **PID lateral control** on camera error $e$ with **IMU heading stabilization**:
+
     $$\omega_z = -\left(K_p e + K_i \int e\,dt + K_d \dot{e}\right) + K_\psi (\psi_\text{ref} - \psi_\text{IMU})$$
-  - Adaptive forward speed slows down smoothly when $|e|$ grows.
+
+  - Adaptive forward speed slows down smoothly when $`|e|`$ grows.
   - If tape is briefly lost, holds straight on IMU yaw (`kp_yaw_hold`) for up to `1.5 s`.
   - Sole publisher to `/diff_drive_controller/cmd_vel` (clean actuator multiplexing).
 - **Task 2 (`lane_switcher_node.py`):**
@@ -66,8 +72,10 @@ Where noise enters the real system and our simulation (`urdf/robot.urdf` + `conf
   - Triggered by debounced `/obstacle_detected` from the narrow-beam front LiDAR/ToF array (`±0.05 rad` prevents false triggers from the adjacent lane).
   - State machine: `FOLLOW → TURN_OUT → CROSS_LANE → ALIGN → PASS_CLEAR → FOLLOW`.
   - Uses **state estimation** directly: during `CROSS_LANE`, integrates perpendicular lateral displacement using EKF-estimated forward speed and IMU yaw:
+
     $$\Delta y_\text{lat} = \sum |v_x| \sin(|\psi_\text{IMU} - \psi_\text{road}|)\,\Delta t$$
-    pivots back to $\psi_\text{road}$ once the target lane center is reached, clears the obstacle, and hands control back to camera PID lane following.
+
+    pivots back to $`\psi_\text{road}`$ once the target lane center is reached, clears the obstacle, and hands control back to camera PID lane following.
 
 ---
 
