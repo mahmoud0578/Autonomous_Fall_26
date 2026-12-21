@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+"""
+MCT443s Camera-Based Black Electrical Tape Lane Detection Node.
+
+Complies with Section 4.2: lane detection is 100% camera-based (no IR line-following).
+Supports both Task 1 (single 40 cm lane) and Task 2 (two adjacent 40 cm lanes) by
+selecting the nearest left/right tape contours relative to image center and validating
+expected perspective lane width.
+"""
 
 import os
 import cv2
@@ -15,25 +23,26 @@ class LaneDetectionNode(Node):
     def __init__(self):
         super().__init__('lane_detection_node')
 
-        # --- TUNABLE PARAMETERS ---
         self.declare_parameter('crop_ratio', 0.60)
-        self.declare_parameter('black_s_max', 100)       # Max saturation for black tape
+        self.declare_parameter('black_s_max', 100)       # Max saturation for black electrical tape
         self.declare_parameter('black_v_max', 65)        # Max brightness for black tape (tune on track)
         self.declare_parameter('min_pixels', 150)
-        self.declare_parameter('width_at_bottom', 280)   # Measure on real 40 cm lane at bottom of ROI
-        self.declare_parameter('width_at_top', 120)      # Measure on real 40 cm lane at top of ROI
+        self.declare_parameter('width_at_bottom', 280)   # 40 cm lane width in px at bottom of ROI
+        self.declare_parameter('width_at_top', 120)      # 40 cm lane width in px at top of ROI
         self.declare_parameter('save_debug', False)      # Keep False during timed runs
-        self.declare_parameter('save_folder', '/home/pi5/autonomouse_ws/src/camera_pkg/live_debug')
+        self.declare_parameter(
+            'save_folder', '/home/autonomus/autonomous_ws/live_debug'
+        )
 
-        self.crop_ratio = self.get_parameter('crop_ratio').get_parameter_value().double_value
-        self.min_pixels = self.get_parameter('min_pixels').get_parameter_value().integer_value
-        self.width_at_bottom = self.get_parameter('width_at_bottom').get_parameter_value().integer_value
-        self.width_at_top = self.get_parameter('width_at_top').get_parameter_value().integer_value
-        self.save_debug = self.get_parameter('save_debug').get_parameter_value().bool_value
-        self.save_folder = self.get_parameter('save_folder').get_parameter_value().string_value
+        self.crop_ratio = float(self.get_parameter('crop_ratio').value)
+        self.min_pixels = int(self.get_parameter('min_pixels').value)
+        self.width_at_bottom = int(self.get_parameter('width_at_bottom').value)
+        self.width_at_top = int(self.get_parameter('width_at_top').value)
+        self.save_debug = bool(self.get_parameter('save_debug').value)
+        self.save_folder = str(self.get_parameter('save_folder').value)
 
-        s_max = self.get_parameter('black_s_max').get_parameter_value().integer_value
-        v_max = self.get_parameter('black_v_max').get_parameter_value().integer_value
+        s_max = int(self.get_parameter('black_s_max').value)
+        v_max = int(self.get_parameter('black_v_max').value)
         self.lower_black = np.array([0, 0, 0])
         self.upper_black = np.array([180, s_max, v_max])
 
@@ -52,7 +61,7 @@ class LaneDetectionNode(Node):
             Image, '/lane_detection/debug_image', 10
         )
 
-        self.get_logger().info('Black-Tape Lane Detection Node Started')
+        self.get_logger().info('Black-Tape Lane Detection Node Started (camera-only)')
 
     def estimate_lane_width_px(self, y_in_roi, roi_height):
         """Expected 40 cm lane width in pixels at row y_in_roi (y=0 top, y=roi_height bottom)."""
@@ -66,12 +75,12 @@ class LaneDetectionNode(Node):
         roi_start_y = max(0, int(height * (1.0 - self.crop_ratio)) - 20)
         roi = frame[roi_start_y:height, :].copy()
 
-        # --- BLACK ELECTRICAL TAPE MASK ---
+        # Black electrical tape HSV mask
         blurred = cv2.GaussianBlur(roi, (5, 5), 0)
         hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
         mask = cv2.inRange(hsv, self.lower_black, self.upper_black)
 
-        # --- MORPHOLOGY: connect broken tape segments, clean tiny noise ---
+        # Morphology: connect broken tape segments, remove tiny noise
         kernel = np.ones((5, 5), np.uint8)
         mask = cv2.dilate(mask, kernel, iterations=2)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=1)
@@ -88,8 +97,7 @@ class LaneDetectionNode(Node):
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         valid_contours = [c for c in contours if cv2.contourArea(c) > self.min_pixels]
 
-        # --- 1. SAMPLE BOTTOM CENTER X OF EVERY VALID CONTOUR ---
-        left_candidates = []   # (line_center_x, sample_y, left_x, right_x, contour)
+        left_candidates = []
         right_candidates = []
 
         for contour in valid_contours:
@@ -115,7 +123,6 @@ class LaneDetectionNode(Node):
             right_x = int(xs[-1])
             line_center_x = int((left_x + right_x) / 2)
 
-            # Draw all candidate contours thinly in yellow
             cv2.drawContours(roi, [contour], -1, (0, 255, 255), 1)
 
             candidate = (line_center_x, sample_y, left_x, right_x, contour)
@@ -124,11 +131,11 @@ class LaneDetectionNode(Node):
             else:
                 right_candidates.append(candidate)
 
-        # --- 2. PICK CLOSEST TAPE LINE ON EACH SIDE OF CENTER (TASK 2 SAFE) ---
+        # Pick closest tape line on each side of image center (Task 2 two-lane safe)
         best_left = max(left_candidates, key=lambda c: c[0]) if left_candidates else None
         best_right = min(right_candidates, key=lambda c: c[0]) if right_candidates else None
 
-        # --- 3. VALIDATE LANE WIDTH SO FAR-OUTER TAPE IS REJECTED ---
+        # Validate 40 cm lane width so far-outer tape is rejected
         selected = []
         if best_left is not None and best_right is not None:
             measured_width = best_right[0] - best_left[0]
@@ -146,7 +153,6 @@ class LaneDetectionNode(Node):
         elif best_right is not None:
             selected = [best_right]
 
-        # --- 4. DRAW SELECTED LANES & COMPUTE ERROR ---
         for line_center_x, sample_y, left_x, right_x, contour in selected:
             cv2.drawContours(roi, [contour], -1, (0, 255, 0), 3)
             cv2.circle(roi, (left_x, sample_y), 6, (255, 0, 255), -1)

@@ -1,3 +1,15 @@
+#!/usr/bin/env python3
+"""
+MCT443s Task 2 Sensor-Triggered Obstacle Avoidance & Lane Switching Node.
+
+Complies with Sections 4.2, 7.2, & 8:
+  - 100% sensor-triggered via /obstacle_detected (zero hardcoded obstacle distances/timers).
+  - Always starts in the RIGHT lane (Obstacle 1 -> RIGHT to LEFT, Obstacle 2 -> LEFT to RIGHT).
+  - Default 45 deg diagonal crossing reduces tape-touch risk inside 40 cm lanes (tunable).
+  - Includes post-maneuver cooldown so the same obstacle cannot re-trigger a switch.
+  - Publishes /active_lane ('RIGHT'/'LEFT'), /obstacle_avoidance (Bool), and /target_pose (Pose2D).
+"""
+
 import math
 import rclpy
 from rclpy.node import Node
@@ -20,18 +32,26 @@ class MotionSequence(Node):
     def __init__(self):
         super().__init__('motion_sequence_node')
 
-        self.odom_sub = self.create_subscription(Odometry, '/odom', self.odom_callback, 10)
-        self.obs_sub = self.create_subscription(Bool, '/obstacle_detected', self.obs_callback, 10)
-        self.pid_status_sub = self.create_subscription(Bool, '/goal_reached', self.status_callback, 10)
-        self.start_stop_sub = self.create_subscription(String, '/gui_command', self.start_stop_callback, 10)
+        self.declare_parameter('auto_start', False)
+        self.declare_parameter('lane_shift_dist', 0.40)  # Exact 40 cm center-to-center lane spacing
+        self.declare_parameter('turn_angle_deg', 45.0)   # Diagonal switch avoids tape clipping in 40 cm lane
+        self.declare_parameter('pass_dist', 0.45)        # Forward clearance past the obstacle (m)
+        self.declare_parameter('cooldown_sec', 2.0)      # Prevent double-triggering on same obstacle
+
+        self.start = bool(self.get_parameter('auto_start').value)
+        self.lane_shift_dist = float(self.get_parameter('lane_shift_dist').value)
+        self.turn_angle = math.radians(float(self.get_parameter('turn_angle_deg').value))
+        self.pass_dist = float(self.get_parameter('pass_dist').value)
+        self.cooldown_sec = float(self.get_parameter('cooldown_sec').value)
+
+        self.create_subscription(Odometry, '/odom', self.odom_callback, 10)
+        self.create_subscription(Bool, '/obstacle_detected', self.obs_callback, 10)
+        self.create_subscription(Bool, '/goal_reached', self.status_callback, 10)
+        self.create_subscription(String, '/gui_command', self.start_stop_callback, 10)
 
         self.target_pub = self.create_publisher(Pose2D, '/target_pose', 10)
         self.obs_avoid_pub = self.create_publisher(Bool, '/obstacle_avoidance', 10)
-
-        # Track geometry (MCT443s: two 40 cm lanes)
-        self.lane_shift_dist = 0.40           # Exact center-to-center lane spacing (m)
-        self.turn_angle = math.radians(90.0)  # Change to 45.0 if 90-deg in-place turn clips tape
-        self.pass_dist = 0.45                 # Forward clearance past the obstacle (m)
+        self.lane_pub = self.create_publisher(String, '/active_lane', 10)
 
         self.pose = None
         self.yaw = 0.0
@@ -40,26 +60,36 @@ class MotionSequence(Node):
 
         self.obstacle_detected = False
         self.pid_goal_reached = True
-        self.start = False
+        self.cooldown_until = None
 
         self.state = 0
-        self.right_lane = True  # Task 2 always starts in the right lane
+        self.right_lane = True  # Task 2 always starts in the RIGHT lane
 
         self.timer = self.create_timer(0.1, self.sequence_loop)
+        self.get_logger().info(
+            f'Task 2 Obstacle Avoidance started (lane_shift={self.lane_shift_dist:.2f} m, '
+            f'turn={math.degrees(self.turn_angle):.1f} deg, auto_start={self.start})'
+        )
 
     def start_stop_callback(self, msg):
         command = msg.data.strip().lower()
         if command == 'auto':
-            self.get_logger().info('Obstacle avoidance armed.')
+            self.get_logger().info('Obstacle avoidance armed (starting in RIGHT lane).')
             self.start = True
+            self.state = 0
+            self.right_lane = True
+            self.pid_goal_reached = True
+            self.cooldown_until = None
         elif command == 'stop':
             self.get_logger().info('Stopping and resetting obstacle avoidance.')
             self.start = False
             self.state = 0
             self.right_lane = True
             self.pid_goal_reached = True
+            self.cooldown_until = None
+            self.obs_avoid_pub.publish(Bool(data=False))
         else:
-            self.get_logger().warn(f'Unknown command received: {msg.data}')
+            self.get_logger().warn(f'Unknown /gui_command: {msg.data}')
 
     def odom_callback(self, msg):
         self.pose = msg.pose.pose
@@ -79,36 +109,44 @@ class MotionSequence(Node):
         self.target_pub.publish(target)
         self.pid_goal_reached = False
         self.get_logger().info(
-            f'Sent PID Target: X:{x:.2f}, Y:{y:.2f}, Yaw:{math.degrees(target.theta):.1f}°'
+            f'Sent PID Target: X={x:.2f}, Y={y:.2f}, Yaw={math.degrees(target.theta):.1f} deg'
         )
 
     def sequence_loop(self):
-        if self.pose is None:
-            return
+        lane_name = 'RIGHT' if self.right_lane else 'LEFT'
+        self.lane_pub.publish(String(data=lane_name))
 
-        if not self.start:
+        if self.pose is None or not self.start:
             self.obs_avoid_pub.publish(Bool(data=False))
             return
 
+        now = self.get_clock().now()
         is_avoiding = (self.state != 0)
         self.obs_avoid_pub.publish(Bool(data=is_avoiding))
 
-        # 0 -> Wait for obstacle
-        if self.state == 0 and self.obstacle_detected:
-            self.road_yaw = self.yaw
-            direction = 1.0 if self.right_lane else -1.0
-            self.turn_yaw = normalize_angle(self.road_yaw + direction * self.turn_angle)
-            self.state = 1
-            self.get_logger().info('Obstacle detected! Starting turn-cross-turn sequence.')
+        # 0 -> Wait for sensor-triggered obstacle (respecting post-switch cooldown)
+        if self.state == 0:
+            if self.cooldown_until is not None and now < self.cooldown_until:
+                return
+            if self.obstacle_detected:
+                self.road_yaw = self.yaw
+                direction = 1.0 if self.right_lane else -1.0  # +1: RIGHT->LEFT, -1: LEFT->RIGHT
+                self.turn_yaw = normalize_angle(self.road_yaw + direction * self.turn_angle)
+                self.state = 1
+                self.obs_avoid_pub.publish(Bool(data=True))
+                target_lane = 'LEFT' if self.right_lane else 'RIGHT'
+                self.get_logger().warn(
+                    f'Obstacle detected! Switching {lane_name} -> {target_lane} lane.'
+                )
 
         # 1 -> Turn out toward adjacent lane
         elif self.state == 1 and self.pid_goal_reached:
             self.publish_target(self.pose.position.x, self.pose.position.y, self.turn_yaw)
             self.state = 2
 
-        # 2 -> Drive across into the adjacent lane center
+        # 2 -> Drive across into adjacent lane center (exact 0.40 m lateral shift)
         elif self.state == 2 and self.pid_goal_reached:
-            cross_dist = self.lane_shift_dist / math.sin(self.turn_angle)
+            cross_dist = self.lane_shift_dist / max(0.25, math.sin(self.turn_angle))
             target_x = self.pose.position.x + cross_dist * math.cos(self.turn_yaw)
             target_y = self.pose.position.y + cross_dist * math.sin(self.turn_yaw)
             self.publish_target(target_x, target_y, self.turn_yaw)
@@ -119,19 +157,20 @@ class MotionSequence(Node):
             self.publish_target(self.pose.position.x, self.pose.position.y, self.road_yaw)
             self.state = 4
 
-        # 4 -> Drive forward past the obstacle before handing back to lane follower
+        # 4 -> Drive forward past obstacle before handing back to lane follower
         elif self.state == 4 and self.pid_goal_reached:
             target_x = self.pose.position.x + self.pass_dist * math.cos(self.road_yaw)
             target_y = self.pose.position.y + self.pass_dist * math.sin(self.road_yaw)
             self.publish_target(target_x, target_y, self.road_yaw)
             self.state = 5
 
-        # 5 -> Flip active lane and resume lane following
+        # 5 -> Flip active lane, start cooldown, and resume camera lane following
         elif self.state == 5 and self.pid_goal_reached:
             self.right_lane = not self.right_lane
             self.state = 0
-            lane_name = 'RIGHT' if self.right_lane else 'LEFT'
-            self.get_logger().info(f'Avoidance complete! Now in {lane_name} lane.')
+            self.cooldown_until = now + rclpy.duration.Duration(seconds=self.cooldown_sec)
+            new_lane = 'RIGHT' if self.right_lane else 'LEFT'
+            self.get_logger().info(f'Avoidance complete! Now in {new_lane} lane.')
 
 
 def main(args=None):

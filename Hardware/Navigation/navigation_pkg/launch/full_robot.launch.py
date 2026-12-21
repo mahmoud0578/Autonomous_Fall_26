@@ -1,99 +1,123 @@
+"""
+MCT443s Unified Robot Launch File (Task 1 & Task 2).
+
+Arguments:
+  task             : '1' (lane following only) or '2' (lane following + obstacle avoidance)
+  auto_start       : 'false' (wait for /gui_command 'auto') or 'true' (start immediately)
+  use_ekf          : 'false' (mecanum_odometry_node) or 'true' (2D EKF ekf_node)
+  use_ir_sensors   : 'true' (VL53L0X + 4x IR proximity) or 'false' (VL53L0X only)
+  enable_auto_stop : 'false' (continuous) or 'true' (stop automatically at 10.0 m)
+  camera_source    : 'auto' (native rpicam-vid or Docker TCP bridge) or 'v4l2'
+"""
+
 from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, TimerAction
+from launch.conditions import IfCondition, UnlessCondition
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
-from launch.actions import ExecuteProcess, TimerAction
 
 
 def generate_launch_description():
+    task = LaunchConfiguration('task')
+    auto_start = LaunchConfiguration('auto_start')
+    use_ekf = LaunchConfiguration('use_ekf')
+    use_ir_sensors = LaunchConfiguration('use_ir_sensors')
+    enable_auto_stop = LaunchConfiguration('enable_auto_stop')
+    camera_source = LaunchConfiguration('camera_source')
 
-    reset_old_nodes = ExecuteProcess(
-        cmd=[
-            'bash', '-c',
-            'pkill -f imu_node || true; '
-            'pkill -f position_pid_node || true; '
-            'pkill -f mecanum_controller_node || true; '
-            'pkill -f mecanum_odometry_node || true; '
-            'pkill -f obstacle_detect || true; '
-            'pkill -f obstacle_avoid_node || true; '
-            'pkill -f line_follower || true; '
-            'pkill -f lane_detection_node || true; '
-            'pkill -f camera_publisher || true; '
-            'sleep 1'
-        ],
-        output='screen'
-    )
+    is_task2 = IfCondition(PythonExpression(["'", task, "' == '2'"]))
 
-    # Launch the base robot + sensor nodes first
-    start_base_nodes = TimerAction(
-        period=1.5,
-        actions=[
-            Node(
-                package='imu_pkg',
-                executable='imu_node',
-                output='screen'
-            ),
-            Node(
-                package='imu_pkg',
-                executable='position_pid_node',
-                output='screen'
-            ),
-            Node(
-                package='mecanum_controller_pkg',
-                executable='mecanum_controller_node',
-                output='screen'
-            ),
-            Node(
-                package='mecanum_controller_pkg',
-                executable='mecanum_odometry_node',
-                output='screen'
-            ),
-            Node(
-                package='my_auto_sensors',
-                # Verify exact installed name in my_auto_sensors/CMakeLists.txt
-                # (often 'obstacle_detect.py' for ament_cmake packages)
-                executable='obstacle_detect.py',
-                parameters=[{
-                    'threshold_mm': 450,
-                    'debounce_hits': 2,
-                    'use_ir_sensors': True,
-                    'ir_active_low': True,
-                }],
-                output='screen'
-            ),
-            Node(
-                package='navigation_pkg',
-                executable='obstacle_avoid_node',
-                output='screen'
-            ),
-            Node(
-                package='navigation_pkg',
-                executable='line_follower',
-                output='screen'
-            ),
-        ]
-    )
+    base_nodes = [
+        Node(
+            package='imu_pkg',
+            executable='imu_node',
+            output='screen',
+        ),
+        Node(
+            package='mecanum_controller_pkg',
+            executable='mecanum_controller_node',
+            output='screen',
+        ),
+        Node(
+            package='mecanum_controller_pkg',
+            executable='mecanum_odometry_node',
+            condition=UnlessCondition(use_ekf),
+            output='screen',
+        ),
+        Node(
+            package='imu_pkg',
+            executable='ekf_node',
+            condition=IfCondition(use_ekf),
+            output='screen',
+        ),
+        Node(
+            package='navigation_pkg',
+            executable='line_follower',
+            parameters=[{
+                'auto_start': auto_start,
+                'enable_avoidance': PythonExpression(["'", task, "' == '2'"]),
+                'enable_auto_stop': enable_auto_stop,
+            }],
+            output='screen',
+        ),
+        # Task 2 obstacle detection & lane-switching stack
+        Node(
+            package='my_auto_sensors',
+            executable='obstacle_detect.py',
+            condition=is_task2,
+            parameters=[{
+                'threshold_mm': 450,
+                'debounce_hits': 2,
+                'use_ir_sensors': use_ir_sensors,
+                'ir_active_low': True,
+            }],
+            output='screen',
+        ),
+        Node(
+            package='imu_pkg',
+            executable='position_pid_node',
+            condition=is_task2,
+            output='screen',
+        ),
+        Node(
+            package='navigation_pkg',
+            executable='obstacle_avoid_node',
+            condition=is_task2,
+            parameters=[{
+                'auto_start': auto_start,
+                'lane_shift_dist': 0.40,
+                'turn_angle_deg': 45.0,
+                'pass_dist': 0.45,
+            }],
+            output='screen',
+        ),
+    ]
 
-    # Launch the camera nodes last (2.5 seconds after base nodes)
-    start_camera_nodes = TimerAction(
-        period=4.0,
+    camera_nodes = TimerAction(
+        period=2.0,
         actions=[
             Node(
                 package='camera_pkg',
-                executable='lane_detection_node',
-                parameters=[{
-                    'save_debug': False,
-                }],
-                output='screen'
+                executable='camera_publisher',
+                parameters=[{'source': camera_source}],
+                output='screen',
             ),
             Node(
-                package='robot_gui',
-                executable='camera_publisher',
-                output='screen'
+                package='camera_pkg',
+                executable='lane_detection_node',
+                parameters=[{'save_debug': False}],
+                output='screen',
             ),
-        ]
+        ],
     )
 
     return LaunchDescription([
-        reset_old_nodes,
-        start_base_nodes,
-        start_camera_nodes
+        DeclareLaunchArgument('task', default_value='2'),
+        DeclareLaunchArgument('auto_start', default_value='false'),
+        DeclareLaunchArgument('use_ekf', default_value='false'),
+        DeclareLaunchArgument('use_ir_sensors', default_value='true'),
+        DeclareLaunchArgument('enable_auto_stop', default_value='false'),
+        DeclareLaunchArgument('camera_source', default_value='auto'),
+        *base_nodes,
+        camera_nodes,
     ])

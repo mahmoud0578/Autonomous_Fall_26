@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""
+MCT443s Differential-Drive Position & Heading PID Node.
+
+Executes Pose2D goals published on /target_pose during Task 2 lane-switching
+using pure differential-drive commands (linear.y = 0).
+"""
 
 import math
 import rclpy
@@ -13,6 +19,28 @@ class PositionPIDNode(Node):
     def __init__(self):
         super().__init__('position_pid_node')
 
+        self.declare_parameter('kp_dist', 0.8)
+        self.declare_parameter('kp_steer', 1.8)
+        self.declare_parameter('kp_final_yaw', 1.2)
+        self.declare_parameter('max_v', 0.10)
+        self.declare_parameter('min_v', 0.025)
+        self.declare_parameter('max_w', 0.60)
+        self.declare_parameter('min_w', 0.15)
+        self.declare_parameter('pos_tolerance', 0.04)
+        self.declare_parameter('yaw_tolerance_deg', 3.0)
+        self.declare_parameter('align_angle_deg', 25.0)
+
+        self.kp_dist = float(self.get_parameter('kp_dist').value)
+        self.kp_steer = float(self.get_parameter('kp_steer').value)
+        self.kp_final_yaw = float(self.get_parameter('kp_final_yaw').value)
+        self.max_v = float(self.get_parameter('max_v').value)
+        self.min_v = float(self.get_parameter('min_v').value)
+        self.max_w = float(self.get_parameter('max_w').value)
+        self.min_w = float(self.get_parameter('min_w').value)
+        self.pos_tolerance = float(self.get_parameter('pos_tolerance').value)
+        self.yaw_tolerance = math.radians(float(self.get_parameter('yaw_tolerance_deg').value))
+        self.align_angle = math.radians(float(self.get_parameter('align_angle_deg').value))
+
         self.x = 0.0
         self.y = 0.0
         self.yaw = 0.0
@@ -24,21 +52,6 @@ class PositionPIDNode(Node):
         self.dir_y = 0.0
         self.has_target = False
         self.phase = 'TURN'
-
-        # --- TUNABLE GAINS & LIMITS (Differential Drive) ---
-        self.kp_dist = 0.8
-        self.kp_steer = 1.8
-        self.kp_final_yaw = 1.2
-
-        self.max_v = 0.10
-        self.min_v = 0.025               # Prevents stalling before reaching pos_tolerance
-        self.max_w = 0.60
-        self.min_w = 0.15                # Prevents stalling before reaching yaw_tolerance
-
-        # Tight tolerances for 40 cm lanes
-        self.pos_tolerance = 0.04        # 4 cm
-        self.yaw_tolerance = math.radians(3.0)
-        self.align_angle = math.radians(25.0)
 
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.status_pub = self.create_publisher(Bool, '/goal_reached', 10)
@@ -63,7 +76,7 @@ class PositionPIDNode(Node):
             self.has_target = False
             self.stop_robot()
             self.status_pub.publish(Bool(data=True))
-            self.get_logger().info('Position PID canceled by GUI stop.')
+            self.get_logger().info('Position PID canceled by stop command.')
 
     def odom_callback(self, msg):
         self.x = msg.pose.pose.position.x
@@ -83,10 +96,8 @@ class PositionPIDNode(Node):
         start_dist = math.hypot(dx, dy)
 
         if start_dist <= self.pos_tolerance:
-            # Pure in-place rotation goal (States 1 & 3)
             self.phase = 'TURN'
         else:
-            # Straight-line travel goal (States 2 & 4)
             self.dir_x = dx / start_dist
             self.dir_y = dy / start_dist
             self.phase = 'DRIVE'
@@ -110,11 +121,9 @@ class PositionPIDNode(Node):
         final_yaw_error = self.normalize_angle(self.target_yaw - self.yaw)
 
         cmd = Twist()
-        cmd.linear.y = 0.0  # Strictly zero: differential drive only
+        cmd.linear.y = 0.0  # Strictly differential drive
 
-        # PHASE 1: DRIVE FORWARD TO TARGET XY
         if self.phase == 'DRIVE':
-            # Remaining distance projected along the original straight-line path
             remaining_along_path = dx_world * self.dir_x + dy_world * self.dir_y
 
             if distance <= self.pos_tolerance or remaining_along_path <= 0.02:
@@ -125,7 +134,6 @@ class PositionPIDNode(Node):
                 heading_err = self.normalize_angle(target_heading - self.yaw)
 
                 if abs(heading_err) > self.align_angle:
-                    # Rotate in place first if badly misaligned
                     cmd.linear.x = 0.0
                     cmd.angular.z = self.clamp_with_min(
                         self.kp_steer * heading_err, self.min_w, self.max_w
@@ -139,7 +147,6 @@ class PositionPIDNode(Node):
                 self.cmd_pub.publish(cmd)
                 return
 
-        # PHASE 2: ROTATE IN PLACE TO TARGET YAW
         if self.phase == 'TURN':
             if abs(final_yaw_error) > self.yaw_tolerance:
                 cmd.linear.x = 0.0
@@ -168,4 +175,3 @@ def main(args=None):
 
 if __name__ == '__main__':
     main()
-    

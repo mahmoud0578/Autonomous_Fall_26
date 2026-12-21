@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+"""
+MCT443s Differential-Drive IMU + Wheel-Encoder Odometry Node.
+
+Complies with Sections 3.3 & 5.4: fuses rear-wheel encoder RPMs (/encoder_feedback)
+with MPU6050 IMU heading (/imu/rpy) to publish /odom and TF odom -> base_link.
+"""
 
 import math
 import rclpy
@@ -13,18 +19,25 @@ from tf2_ros import TransformBroadcaster
 
 class DiffDriveOdometryNode(Node):
     def __init__(self):
-        super().__init__('mecanum_odometry_node')  # Keep node name to match launch/setup
+        super().__init__('mecanum_odometry_node')
+
+        self.declare_parameter('wheel_radius', 0.04)
+        self.declare_parameter('track_width', 0.20)
+        self.declare_parameter('sign_left', 1.0)
+        self.declare_parameter('sign_right', 1.0)
+
+        self.r = float(self.get_parameter('wheel_radius').value)
+        self.track_width = float(self.get_parameter('track_width').value)
+        self.sign_left = float(self.get_parameter('sign_left').value)
+        self.sign_right = float(self.get_parameter('sign_right').value)
 
         qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
-
-        # Measure these on your physical robot (meters)
-        self.r = 0.04
-        self.track_width = 0.20  # Center-to-center distance between rear left & right wheels
 
         self.x = 0.0
         self.y = 0.0
         self.yaw = 0.0
         self.yaw_offset = None
+        self.imu_ready = False
 
         self.last_time = self.get_clock().now()
         self.rl_rpm = 0.0
@@ -41,7 +54,10 @@ class DiffDriveOdometryNode(Node):
         )
 
         self.timer = self.create_timer(0.02, self.update)
-        self.get_logger().info('Differential-Drive Odometry Node Started')
+        self.get_logger().info(
+            f'Differential-Drive Odometry Node Started '
+            f'(r={self.r:.3f} m, track={self.track_width:.3f} m)'
+        )
 
     def normalize_angle(self, angle):
         return math.atan2(math.sin(angle), math.cos(angle))
@@ -52,14 +68,15 @@ class DiffDriveOdometryNode(Node):
             self.yaw_offset = raw_yaw
             self.get_logger().info(f'Yaw offset set to {math.degrees(self.yaw_offset):.2f} deg')
         self.yaw = self.normalize_angle(raw_yaw - self.yaw_offset)
+        self.imu_ready = True
 
     def encoder_callback(self, msg):
         if len(msg.data) >= 4:
-            self.rl_rpm = float(msg.data[2])
-            self.rr_rpm = float(msg.data[3])
+            self.rl_rpm = float(msg.data[2]) * self.sign_left
+            self.rr_rpm = float(msg.data[3]) * self.sign_right
         elif len(msg.data) >= 2:
-            self.rl_rpm = float(msg.data[0])
-            self.rr_rpm = float(msg.data[1])
+            self.rl_rpm = float(msg.data[0]) * self.sign_left
+            self.rr_rpm = float(msg.data[1]) * self.sign_right
 
     def rpm_to_rad_s(self, rpm):
         return rpm * 2.0 * math.pi / 60.0
@@ -75,10 +92,12 @@ class DiffDriveOdometryNode(Node):
         w_l = self.rpm_to_rad_s(self.rl_rpm)
         w_r = self.rpm_to_rad_s(self.rr_rpm)
 
-        # Differential-drive forward kinematics (strictly zero lateral velocity)
         vx_body = (self.r / 2.0) * (w_l + w_r)
         vy_body = 0.0
         wz_enc = (self.r / self.track_width) * (w_r - w_l)
+
+        if not self.imu_ready:
+            self.yaw = self.normalize_angle(self.yaw + wz_enc * dt)
 
         self.x += vx_body * math.cos(self.yaw) * dt
         self.y += vx_body * math.sin(self.yaw) * dt
