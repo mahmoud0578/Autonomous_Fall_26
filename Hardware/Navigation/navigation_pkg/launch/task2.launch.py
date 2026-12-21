@@ -10,7 +10,7 @@ from launch_ros.substitutions import FindPackageShare
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('auto_start', default_value='false'),
-        DeclareLaunchArgument('use_ekf', default_value='false'),
+        DeclareLaunchArgument('use_ekf', default_value='true'),
         DeclareLaunchArgument('use_ir_sensors', default_value='true'),
         DeclareLaunchArgument('enable_auto_stop', default_value='false'),
         IncludeLaunchDescription(

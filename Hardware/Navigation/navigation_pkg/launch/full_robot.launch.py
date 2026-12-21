@@ -4,7 +4,7 @@ MCT443s Unified Robot Launch File (Task 1 & Task 2).
 Arguments:
   task             : '1' (lane following only) or '2' (lane following + obstacle avoidance)
   auto_start       : 'false' (wait for /gui_command 'auto') or 'true' (start immediately)
-  use_ekf          : 'false' (mecanum_odometry_node) or 'true' (2D EKF ekf_node)
+  use_ekf          : 'true' (2D EKF ekf_node, default) or 'false' (mecanum_odometry_node)
   use_ir_sensors   : 'true' (VL53L0X + 4x IR proximity) or 'false' (VL53L0X only)
   enable_auto_stop : 'false' (continuous) or 'true' (stop automatically at 10.0 m)
   camera_source    : 'auto' (native rpicam-vid or Docker TCP bridge) or 'v4l2'
@@ -114,7 +114,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('task', default_value='2'),
         DeclareLaunchArgument('auto_start', default_value='false'),
-        DeclareLaunchArgument('use_ekf', default_value='false'),
+        DeclareLaunchArgument('use_ekf', default_value='true'),
         DeclareLaunchArgument('use_ir_sensors', default_value='true'),
         DeclareLaunchArgument('enable_auto_stop', default_value='false'),
         DeclareLaunchArgument('camera_source', default_value='auto'),

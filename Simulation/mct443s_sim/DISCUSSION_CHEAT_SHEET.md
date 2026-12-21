@@ -91,3 +91,17 @@ Where noise enters the real system and our simulation (`urdf/robot.urdf` + `conf
    ros2 topic echo /lane_detection/lane_info
    ros2 topic echo /obstacle_detected
    ```
+
+---
+
+## 7. Hardware Mapping (Thursday Pi 5 Demo — Same 6 TA Questions)
+Our physical Raspberry Pi 5 stack (`Hardware/`) mirrors the exact same probabilistic architecture as the simulation:
+
+| TA Question | Physical Hardware Implementation (`Hardware/`) |
+| :--- | :--- |
+| **1. Motion Model (Inputs & Outputs)** | Differential-drive rear wheels (`mecanum_controller_pkg/mecanum_controller_node.py` & `imu_pkg/ekf_node.py`): inputs $\omega_L, \omega_R$ from rear wheel encoders (`/encoder_feedback`, $r = 0.04\text{ m}$, track $= 0.20\text{ m}$), state $[x, y, \theta]^T$ with $v_y \equiv 0$. |
+| **2. Motion Model Noise ($Q$)** | `imu_pkg/ekf_node.py`: explicit process noise $Q = \operatorname{diag}(q_x, q_y, q_\psi) = \operatorname{diag}(0.01, 0.01, 0.02)$ modeling rear-wheel slip and discrete-time integration error. |
+| **3. Sensor Noise ($R$)** | MPU6050 gyro bias calibrated over 200 stationary samples + low-pass ($\alpha = 0.8$) and complementary filter ($\alpha = 0.98$) in `imu_pkg/imu_node.py`; EKF yaw measurement noise $R = [r_\psi] = [0.03]$ in `ekf_node.py`; VL53L0X ToF + IR obstacle 2-hit debouncing in `my_auto_sensors/obstacle_detect.py`; OpenCV morphological open/close filtering in `camera_pkg/lane_detection_node.py`. |
+| **4. State Estimation (2D EKF)** | `imu_pkg/ekf_node.py` (enabled by default in `task1.launch.py` and `task2.launch.py` via `use_ekf:=true`): **Predict** propagates $[x, y, \theta]^T$ and $P = F P F^T + Q$ using encoder $v_x$ + IMU gyro $\omega_z$; **Update** computes Kalman gain $K = P H^T (H P H^T + R)^{-1}$ to correct yaw from `/imu/data` and publishes `/odom` + `odom -> base_link` TF. |
+| **5. Tuning $Q$ vs. $R$** | Increasing `q_x, q_y, q_yaw` trusts IMU measurements more; increasing `r_yaw` trusts the wheel-odometry/gyro prediction more and smooths noisy heading spikes. Initial covariance $P_0 = \operatorname{diag}(0.05, 0.05, 0.10)$. |
+| **6. Control + State Estimation (Task 1 & Task 2)** | **Task 1 (`navigation_pkg/line_follower.py`):** Camera PID lateral control + IMU heading stabilization + adaptive speed control + IMU heading hold on brief tape dropout. **Task 2 (`obstacle_avoid_node.py` + `position_pid_node.py`):** 100% sensor-triggered (`/obstacle_detected` from VL53L0X/IR) closed-loop 45° diagonal 40 cm lane switch driven directly by EKF `/odom` pose and yaw (zero hardcoded obstacle timers/distances). |
