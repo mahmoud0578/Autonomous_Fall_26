@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """
-MCT443s Obstacle Detector Node (VL53L0X ToF LiDAR + optional IR obstacle proximity).
+MCT443s Multi-ToF Obstacle Detector Node (3x VL53L0X LiDAR + optional IR proximity).
 
 Complies with Sections 3.3 & 4.2:
-  - Uses VL53L0X ToF LiDAR on I2C Bus 1 (0x29) for front obstacle distance.
+  - Sequences 3x VL53L0X ToF sensors on shared I2C Bus 1 (GPIO 2 SDA / GPIO 3 SCL)
+    using XSHUT pins [27, 22, 23] (Physical Pins 13, 15, 16) and assigns unique
+    I2C addresses [0x30, 0x31, 0x32] for (Left, Center, Right).
   - Optionally fuses 4x IR proximity sensors on BCM GPIO [4, 14, 15, 17] for
     obstacle proximity ONLY (never line following).
-  - Publishes debounced Bool on /obstacle_detected and distance (m) on /obstacle_distance.
+  - Publishes:
+      /obstacle_detected (std_msgs/Bool, debounced)
+      /obstacle_distance (std_msgs/Float32, min distance in meters)
+      /tof_front_left, /tof_front_center, /tof_front_right (std_msgs/Float32, meters)
 """
 
 import math
@@ -18,7 +23,7 @@ from std_msgs.msg import Bool, Float32
 import board
 import busio
 import adafruit_vl53l0x
-from gpiozero import DigitalInputDevice
+from gpiozero import DigitalInputDevice, OutputDevice
 
 
 class ObstacleDetectorNode(Node):
@@ -26,32 +31,43 @@ class ObstacleDetectorNode(Node):
         super().__init__('obstacle_detector_node')
 
         self.declare_parameter('offset_mm', 70)
-        self.declare_parameter('i2c_address', 0x29)
-        self.declare_parameter('threshold_mm', 450)      # 45 cm gives room to stop and switch lanes
-        self.declare_parameter('debounce_hits', 2)       # Consecutive hits needed to trigger
+        self.declare_parameter('threshold_mm', 450)       # 45 cm trigger distance
+        self.declare_parameter('debounce_hits', 2)        # Consecutive hits needed to trigger
+        self.declare_parameter('xshut_pins', [27, 22, 23])
+        self.declare_parameter('tof_addresses', [0x30, 0x31, 0x32])
+        self.declare_parameter('tof_names', ['left', 'center', 'right'])
         self.declare_parameter('use_ir_sensors', True)
-        self.declare_parameter('ir_active_low', True)    # True for standard LOW-on-detect IR modules
+        self.declare_parameter('ir_active_low', True)     # True for LOW-on-detect IR modules
         self.declare_parameter('ir_pins', [4, 14, 15, 17])
 
-        # ToF Setup
-        self.tof_sensor = None
+        self.xshut_devices = []
+        self.tof_sensors = {}       # name -> VL53L0X instance
+        self.tof_pubs = {}          # name -> Publisher(Float32)
         self.last_err_log = 0.0
-        target_address = int(self.get_parameter('i2c_address').value)
 
+        xshut_pins = [int(p) for p in self.get_parameter('xshut_pins').value]
+        tof_addresses = [int(a) for a in self.get_parameter('tof_addresses').value]
+        tof_names = [str(n) for n in self.get_parameter('tof_names').value]
+
+        for name in tof_names:
+            self.tof_pubs[name] = self.create_publisher(Float32, f'/tof_front_{name}', 10)
+
+        # --- 1. Multi-VL53L0X XSHUT Address Assignment ---
         try:
             self.i2c = busio.I2C(board.SCL, board.SDA)
-            self.initialize_tof_sensor(target_address)
+            self.initialize_multi_tof(tof_names, xshut_pins, tof_addresses)
         except Exception as e:
             self.get_logger().error(
-                f'VL53L0X ToF not detected ({e}). '
-                'Check wiring: SDA->GPIO2(Pin3), SCL->GPIO3(Pin5), VIN->3.3V, GND->GND.'
+                f'I2C / ToF initialization failed ({e}). '
+                'Check wiring: SDA->GPIO2(Pin3), SCL->GPIO3(Pin5), VIN->3.3V, GND->GND, '
+                f'XSHUT->{xshut_pins}.'
             )
 
-        # IR Obstacle Proximity Setup
+        # --- 2. Optional IR Obstacle Proximity Setup ---
         self.ir_sensors = {}
         use_ir = bool(self.get_parameter('use_ir_sensors').value)
         ir_active_low = bool(self.get_parameter('ir_active_low').value)
-        ir_pins = list(self.get_parameter('ir_pins').value)
+        ir_pins = [int(p) for p in self.get_parameter('ir_pins').value]
 
         if use_ir:
             for pin in ir_pins:
@@ -67,44 +83,79 @@ class ObstacleDetectorNode(Node):
         self.dist_pub = self.create_publisher(Float32, '/obstacle_distance', 10)
         self.timer = self.create_timer(0.05, self.timer_callback)  # 20 Hz
 
-    def initialize_tof_sensor(self, target_address):
-        default_address = 0x29
-        if target_address == default_address:
-            self.tof_sensor = adafruit_vl53l0x.VL53L0X(self.i2c, address=default_address)
-            self.get_logger().info(f'VL53L0X initialized at default address {hex(default_address)}.')
+    def initialize_multi_tof(self, names, xshut_pins, addresses):
+        """Hold all XSHUT pins LOW to reset all VL53L0X sensors, then wake and address one by one."""
+        count = min(len(names), len(xshut_pins), len(addresses))
+        if count == 0:
+            self.get_logger().warn('No VL53L0X sensors configured.')
             return
 
-        try:
-            self.tof_sensor = adafruit_vl53l0x.VL53L0X(self.i2c, address=target_address)
-            self.get_logger().info(f'VL53L0X already at target address {hex(target_address)}.')
-            return
-        except Exception:
-            pass
+        # Step 1: Pull ALL XSHUT pins LOW (puts every VL53L0X into hardware shutdown/reset)
+        for pin in xshut_pins[:count]:
+            dev = OutputDevice(pin, active_high=True, initial_value=False)
+            self.xshut_devices.append(dev)
+        time.sleep(0.1)
 
-        self.tof_sensor = adafruit_vl53l0x.VL53L0X(self.i2c, address=default_address)
-        self.tof_sensor.set_address(target_address)
-        self.get_logger().info(f'Changed VL53L0X I2C address to {hex(target_address)}.')
+        # Step 2: Wake each sensor one at a time and assign its unique I2C address
+        default_addr = 0x29
+        for idx in range(count):
+            name = names[idx]
+            pin = xshut_pins[idx]
+            target_addr = addresses[idx]
+            dev = self.xshut_devices[idx]
+
+            dev.on()
+            time.sleep(0.05)
+
+            initialized = False
+            for attempt in range(3):
+                try:
+                    sensor = adafruit_vl53l0x.VL53L0X(self.i2c, address=default_addr)
+                    if target_addr != default_addr:
+                        sensor.set_address(target_addr)
+                    self.tof_sensors[name] = sensor
+                    self.get_logger().info(
+                        f'VL53L0X [{name}] (XSHUT GPIO {pin}) initialized at {hex(target_addr)}'
+                    )
+                    initialized = True
+                    break
+                except Exception as e:
+                    if attempt == 2:
+                        self.get_logger().error(
+                            f'VL53L0X [{name}] (XSHUT GPIO {pin}) failed at {hex(default_addr)}: {e}'
+                        )
+                    else:
+                        time.sleep(0.05)
+
+            if not initialized:
+                # Keep failed sensor off so it cannot conflict with subsequent sensors on 0x29
+                dev.off()
 
     def timer_callback(self):
         raw_hit = False
-        distance_m = math.inf
+        min_distance_m = math.inf
+        offset = int(self.get_parameter('offset_mm').value)
+        threshold = int(self.get_parameter('threshold_mm').value)
 
-        if self.tof_sensor is not None:
-            try:
-                offset = int(self.get_parameter('offset_mm').value)
-                threshold = int(self.get_parameter('threshold_mm').value)
-
-                raw_distance = self.tof_sensor.range
-                if 0 < raw_distance < 8000:
-                    corrected_distance = max(0, raw_distance - offset)
-                    distance_m = corrected_distance / 1000.0
-                    if corrected_distance < threshold:
-                        raw_hit = True
-            except Exception as e:
-                now_s = time.time()
-                if now_s - self.last_err_log > 2.0:
-                    self.get_logger().error(f'Error reading ToF sensor: {e}')
-                    self.last_err_log = now_s
+        for name, pub in self.tof_pubs.items():
+            dist_m = math.inf
+            sensor = self.tof_sensors.get(name)
+            if sensor is not None:
+                try:
+                    raw_distance = sensor.range
+                    if 0 < raw_distance < 8000:
+                        corrected_mm = max(0, raw_distance - offset)
+                        dist_m = corrected_mm / 1000.0
+                        if dist_m < min_distance_m:
+                            min_distance_m = dist_m
+                        if corrected_mm < threshold:
+                            raw_hit = True
+                except Exception as e:
+                    now_s = time.time()
+                    if now_s - self.last_err_log > 2.0:
+                        self.get_logger().error(f'Error reading VL53L0X [{name}]: {e}')
+                        self.last_err_log = now_s
+            pub.publish(Float32(data=float(dist_m)))
 
         for pin, sensor in self.ir_sensors.items():
             if sensor.is_active:
@@ -117,7 +168,7 @@ class ObstacleDetectorNode(Node):
         else:
             self.hit_count = 0
 
-        self.dist_pub.publish(Float32(data=float(distance_m)))
+        self.dist_pub.publish(Float32(data=float(min_distance_m)))
         self.publisher_.publish(Bool(data=(self.hit_count >= required_hits)))
 
 
@@ -131,6 +182,8 @@ def main(args=None):
     finally:
         for sensor in node.ir_sensors.values():
             sensor.close()
+        for dev in node.xshut_devices:
+            dev.close()
         node.destroy_node()
         rclpy.shutdown()
 

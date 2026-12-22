@@ -68,6 +68,9 @@ def generate_launch_description():
             parameters=[{
                 'threshold_mm': 450,
                 'debounce_hits': 2,
+                'xshut_pins': [27, 22, 23],
+                'tof_addresses': [0x30, 0x31, 0x32],
+                'tof_names': ['left', 'center', 'right'],
                 'use_ir_sensors': use_ir_sensors,
                 'ir_active_low': True,
             }],

@@ -11,7 +11,7 @@
 | Device | Signal | BCM GPIO | Physical Pin | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **MPU6050 (IMU)** | `SDA` / `SCL` | GPIO 2 / GPIO 3 | Pin 3 / Pin 5 | I2C Bus 1 (`0x68`), `VCC` -> 3.3V (Pin 1), `GND` -> Pin 6 |
-| **VL53L0X (ToF LiDAR)** | `SDA` / `SCL` | GPIO 2 / GPIO 3 | Pin 3 / Pin 5 | Shared I2C Bus 1 (`0x29`), `VIN` -> 3.3V (Pin 17), `GND` -> Pin 9 |
+| **VL53L0X ×3 (Left / Center / Right)** | `SDA` / `SCL` + `XSHUT` | GPIO 2 / GPIO 3; `XSHUT` = GPIO 27, 22, 23 | Pin 3 / Pin 5; `XSHUT` = Pins 13, 15, 16 | Shared I2C Bus 1 (`0x30`, `0x31`, `0x32` via `XSHUT`), `VIN` -> 3.3V, `GND` -> GND |
 | **IR Proximity 1..4** *(obstacle only)* | `OUT` | GPIO 4, 14, 15, 17 | Pins 7, 8, 10, 11 | Active-LOW, 3.3V logic; UART serial console disabled on GPIO 14/15 |
 | **Pi Camera** | Ribbon | MIPI CSI-2 | CAM/DISP port | Streamed into Docker by `pi-camera-bridge.service` (`127.0.0.1:8554`) |
 | **ESP (Motors & Encoders)** | USB / Wi-Fi | *(USB port)* | Pi USB port | ROS 2 `/wheel_cmds` & `/encoder_feedback` (`BEST_EFFORT` QoS) |

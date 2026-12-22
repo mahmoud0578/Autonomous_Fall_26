@@ -76,4 +76,4 @@ ros2 topic pub --once /gui_command std_msgs/msg/String "{data: auto}"
 ros2 topic pub --once /gui_command std_msgs/msg/String "{data: stop}"
 ```
 
-See [Hardware/README.md](Hardware/README.md) for the complete 40-pin Raspberry Pi 5 wiring table (MPU6050 `0x68`, VL53L0X `0x29`, 4× IR proximity GPIO `4/14/15/17`, CSI camera, and ESP USB bridge).
+See [Hardware/README.md](Hardware/README.md) for the complete 40-pin Raspberry Pi 5 wiring table (MPU6050 `0x68`, 3× VL53L0X `0x30/0x31/0x32` with `XSHUT` on GPIO `27/22/23`, 4× IR proximity GPIO `4/14/15/17`, CSI camera, and ESP USB bridge).
