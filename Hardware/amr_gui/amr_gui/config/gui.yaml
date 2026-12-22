@@ -1,0 +1,47 @@
+# Everything you need to change to match your robot is in this file.
+# Set a topic to "" if your robot does not publish it.
+
+topics:                                # message type
+  # --- the GUI listens to these ---
+  camera: /camera/image_raw            # sensor_msgs/Image, or CompressedImage if the name ends in /compressed
+  lane_view: /lane/image_debug         # same; your lane detection drawn on the camera picture
+  lane_offset: /lane/offset            # std_msgs/Float32, metres from lane centre, + = robot is left of centre
+  heading_error: /lane/heading_error   # std_msgs/Float32, radians, + = robot points left
+  imu: /imu/data                       # sensor_msgs/Imu
+  odom: /odom                          # nav_msgs/Odometry (from the wheel encoders)
+  range: /ultrasonic/range             # sensor_msgs/Range, or LaserScan if the name ends in /scan
+  state: /amr/state                    # std_msgs/String, see "states" below
+  # --- the GUI publishes these ---
+  command: /amr/command                # std_msgs/String: start_task1, start_task2, stop
+  estop: /amr/estop                    # std_msgs/Bool: true = motors off, stay off until false
+  cmd_vel: /cmd_vel                    # geometry_msgs/Twist: zeros, sent only while the emergency stop is on
+
+# Text your state machine publishes on /amr/state. The GUI ends the run on "finished".
+# Lines crossed during a "changing" state are not counted as tape touches.
+states:
+  finished: [FINISHED]
+  changing: [SWITCH_LEFT, SWITCH_RIGHT]
+
+robot:
+  width: 0.22          # m, outside of wheel to outside of wheel (rules: 0.30 max)
+  length: 0.30         # m
+  front_offset: 0.15   # m, from the odometry origin to the distance sensor
+  scan_half_angle: 15  # degrees each side of straight ahead (only for LaserScan)
+
+track:                 # from the project description
+  length: 10.0         # m
+  lane_width: 0.40     # m
+  obstacles:           # drawn as dashed outlines for reference; never sent to the robot
+    - {lane: right, x: 4.0}
+    - {lane: left, x: 8.0}
+
+rules:
+  runs_per_task: 3
+  break_seconds: 300   # at most 5 minutes between runs
+  touches_per_mark: 3  # 3 tape touches = 1 mark
+
+gui:
+  obstacle_distance: 1.0    # m, a reading closer than this is drawn as a detected obstacle
+  finish_from_odom: true    # also end the run when odometry reaches the track length
+  stale_seconds: 1.0        # a topic silent for this long is shown as lost
+  log_dir: ~/amr_runs
