@@ -4,7 +4,7 @@
 topics:                                # message type
   # --- the GUI listens to these ---
   camera: /camera/image_raw            # sensor_msgs/Image, or CompressedImage if the name ends in /compressed
-  lane_view: /lane/image_debug         # same; your lane detection drawn on the camera picture
+  lane_view: /lane_detection/debug_image  # same; your lane detection drawn on the camera picture
   lane_offset: /lane/offset            # std_msgs/Float32, metres from lane centre, + = robot is left of centre
   heading_error: /lane/heading_error   # std_msgs/Float32, radians, + = robot points left
   imu: /imu/data                       # sensor_msgs/Imu

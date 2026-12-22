@@ -10,6 +10,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         python3-smbus2 \
         python3-lgpio \
         python3-gpiozero \
+        python3-pyqt5 \
+        python3-yaml \
+        python3-serial \
         i2c-tools \
         git \
         nano \

@@ -18,6 +18,7 @@ import math
 import time
 import rclpy
 from rclpy.node import Node
+from sensor_msgs.msg import Range
 from std_msgs.msg import Bool, Float32
 
 import board
@@ -81,6 +82,7 @@ class ObstacleDetectorNode(Node):
         self.hit_count = 0
         self.publisher_ = self.create_publisher(Bool, '/obstacle_detected', 10)
         self.dist_pub = self.create_publisher(Float32, '/obstacle_distance', 10)
+        self.range_pub = self.create_publisher(Range, '/ultrasonic/range', 10)
         self.timer = self.create_timer(0.05, self.timer_callback)  # 20 Hz
 
     def initialize_multi_tof(self, names, xshut_pins, addresses):
@@ -169,6 +171,15 @@ class ObstacleDetectorNode(Node):
             self.hit_count = 0
 
         self.dist_pub.publish(Float32(data=float(min_distance_m)))
+        range_msg = Range()
+        range_msg.header.stamp = self.get_clock().now().to_msg()
+        range_msg.header.frame_id = 'tof_front_link'
+        range_msg.radiation_type = Range.INFRARED
+        range_msg.field_of_view = 0.44
+        range_msg.min_range = 0.03
+        range_msg.max_range = 2.0
+        range_msg.range = float(min_distance_m)
+        self.range_pub.publish(range_msg)
         self.publisher_.publish(Bool(data=(self.hit_count >= required_hits)))
 
 

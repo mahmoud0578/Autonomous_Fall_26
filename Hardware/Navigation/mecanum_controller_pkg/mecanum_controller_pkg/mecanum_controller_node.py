@@ -9,9 +9,9 @@ Publishes [0, 0, cmd_left, cmd_right] to /wheel_cmds (BEST_EFFORT QoS for ESP).
 import math
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from geometry_msgs.msg import Twist
-from std_msgs.msg import Int16MultiArray
+from std_msgs.msg import Bool, Int16MultiArray
 
 
 class DiffDriveControllerNode(Node):
@@ -31,13 +31,18 @@ class DiffDriveControllerNode(Node):
         self.watchdog_sec = float(self.get_parameter('watchdog_sec').value)
 
         qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
+        estop_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
         self.vx = 0.0
         self.wz = 0.0
+        self.estop = False
         self.last_cmd_time = self.get_clock().now()
 
         self.cmd_sub = self.create_subscription(
             Twist, '/cmd_vel', self.cmd_vel_callback, 10
+        )
+        self.estop_sub = self.create_subscription(
+            Bool, '/amr/estop', self.estop_callback, estop_qos
         )
         self.wheel_cmds_pub = self.create_publisher(
             Int16MultiArray, '/wheel_cmds', qos
@@ -52,8 +57,24 @@ class DiffDriveControllerNode(Node):
     def clamp(self, value):
         return max(min(int(round(value)), self.max_cmd), -self.max_cmd)
 
+    def estop_callback(self, msg):
+        self.estop = bool(msg.data)
+        if self.estop:
+            self.vx = 0.0
+            self.wz = 0.0
+            out = Int16MultiArray()
+            out.data = [0, 0, 0, 0]
+            self.wheel_cmds_pub.publish(out)
+            self.get_logger().warn('EMERGENCY STOP engaged — wheel commands zeroed.')
+        else:
+            self.get_logger().info('Emergency stop released.')
+
     def cmd_vel_callback(self, msg):
         # Strictly differential drive: ignore linear.y
+        if self.estop:
+            self.vx = 0.0
+            self.wz = 0.0
+            return
         self.vx = msg.linear.x
         self.wz = msg.angular.z
         self.last_cmd_time = self.get_clock().now()
@@ -65,7 +86,7 @@ class DiffDriveControllerNode(Node):
         now = self.get_clock().now()
         dt = (now - self.last_cmd_time).nanoseconds / 1e9
 
-        if dt > self.watchdog_sec:
+        if self.estop or dt > self.watchdog_sec:
             vx = 0.0
             wz = 0.0
         else:

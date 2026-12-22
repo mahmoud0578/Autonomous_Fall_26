@@ -16,6 +16,7 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from geometry_msgs.msg import Vector3
+from std_msgs.msg import Float32
 from cv_bridge import CvBridge
 
 
@@ -29,6 +30,7 @@ class LaneDetectionNode(Node):
         self.declare_parameter('min_pixels', 150)
         self.declare_parameter('width_at_bottom', 280)   # 40 cm lane width in px at bottom of ROI
         self.declare_parameter('width_at_top', 120)      # 40 cm lane width in px at top of ROI
+        self.declare_parameter('lane_width_m', 0.40)     # Physical lane width (m) for /lane/offset
         self.declare_parameter('save_debug', False)      # Keep False during timed runs
         self.declare_parameter(
             'save_folder', '/home/autonomus/autonomous_ws/live_debug'
@@ -38,6 +40,7 @@ class LaneDetectionNode(Node):
         self.min_pixels = int(self.get_parameter('min_pixels').value)
         self.width_at_bottom = int(self.get_parameter('width_at_bottom').value)
         self.width_at_top = int(self.get_parameter('width_at_top').value)
+        self.lane_width_m = float(self.get_parameter('lane_width_m').value)
         self.save_debug = bool(self.get_parameter('save_debug').value)
         self.save_folder = str(self.get_parameter('save_folder').value)
 
@@ -56,6 +59,9 @@ class LaneDetectionNode(Node):
         )
         self.lane_pub = self.create_publisher(
             Vector3, '/lane_detection/lane_info', 10
+        )
+        self.offset_pub = self.create_publisher(
+            Float32, '/lane/offset', 10
         )
         self.debug_image_pub = self.create_publisher(
             Image, '/lane_detection/debug_image', 10
@@ -174,7 +180,15 @@ class LaneDetectionNode(Node):
 
         if lane_detected == 1:
             normalized_error = (lane_center_x - image_center_x) / image_center_x
+            if len(selected) == 2:
+                lane_width_px = float(max(1, selected[1][0] - selected[0][0]))
+            else:
+                lane_width_px = float(max(1, self.estimate_lane_width_px(lane_center_y, roi.shape[0])))
+            # + = robot is left of lane center (lane center appears right of image center)
+            offset_m = ((lane_center_x - image_center_x) / lane_width_px) * self.lane_width_m
             cv2.circle(roi, (lane_center_x, lane_center_y), 14, (255, 0, 255), -1)
+        else:
+            offset_m = float('nan')
 
         cv2.line(roi, (width // 2, 0), (width // 2, roi.shape[0]), (255, 0, 0), 2)
 
@@ -182,6 +196,7 @@ class LaneDetectionNode(Node):
         lane_msg.y = float(confidence)
         lane_msg.z = float(lane_detected)
         self.lane_pub.publish(lane_msg)
+        self.offset_pub.publish(Float32(data=float(offset_m)))
 
         if self.save_debug and self.save_counter < 50:
             cv2.imwrite(f'{self.save_folder}/frame_{self.save_counter}.jpg', frame)

@@ -14,9 +14,10 @@ Complies with Sections 4.1, 4.2, & 5.5:
 import math
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from geometry_msgs.msg import Twist, Vector3
 from nav_msgs.msg import Odometry
-from std_msgs.msg import String, Bool
+from std_msgs.msg import String, Bool, Float32
 
 
 def normalize_angle(angle):
@@ -58,20 +59,29 @@ class LineFollower(Node):
         self.max_blind_time = float(self.get_parameter('max_blind_time').value)
 
         self.pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        self.state_pub = self.create_publisher(String, '/amr/state', 10)
+        self.heading_err_pub = self.create_publisher(Float32, '/lane/heading_error', 10)
 
+        estop_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, '/gui_command', self.start_stop_callback, 10)
+        self.create_subscription(String, '/amr/command', self.start_stop_callback, 10)
+        self.create_subscription(Bool, '/amr/estop', self.estop_callback, estop_qos)
+        self.create_subscription(String, '/active_lane', self.active_lane_callback, 10)
         self.create_subscription(Vector3, '/lane_detection/lane_info', self.lane_callback, 10)
         self.create_subscription(Vector3, '/imu/rpy', self.imu_callback, 10)
         self.create_subscription(Odometry, '/odom', self.odom_callback, 10)
         self.create_subscription(Bool, '/obstacle_detected', self.obstacle_detected_callback, 10)
         self.create_subscription(Bool, '/obstacle_avoidance', self.obstacle_avoidance_callback, 10)
 
+        self.estop = False
+        self.active_lane = 'RIGHT'
         self.error = 0.0
         self.prev_error = 0.0
         self.integral = 0.0
         self.confidence = 0.0
         self.yaw = 0.0
         self.imu_ready = False
+        self.idle_ref_yaw = None
         self.target_yaw = None
 
         self.start_x = None
@@ -93,33 +103,67 @@ class LineFollower(Node):
     def clamp_w(self, w):
         return max(-self.max_w, min(self.max_w, w))
 
+    def _begin_run(self):
+        self.start = True
+        self.finished = False
+        self.start_x = None
+        self.distance_traveled = 0.0
+        self.integral = 0.0
+        self.prev_error = 0.0
+        self.lost_lane_start = None
+        if self.imu_ready:
+            self.target_yaw = self.yaw
+            self.idle_ref_yaw = self.yaw
+
+    def _stop_run(self):
+        self.start = False
+        self.finished = False
+        self.target_yaw = None
+        self.integral = 0.0
+        self.prev_error = 0.0
+        self.lost_lane_start = None
+        self.pub.publish(Twist())
+
+    def estop_callback(self, msg):
+        self.estop = bool(msg.data)
+        if self.estop:
+            self._stop_run()
+            self.state_pub.publish(String(data='ESTOP'))
+            self.get_logger().warn('Line follower halted by EMERGENCY STOP.')
+        else:
+            self.get_logger().info('Emergency stop released; waiting for start command.')
+
+    def active_lane_callback(self, msg):
+        lane = msg.data.strip().upper()
+        if lane in ('LEFT', 'RIGHT'):
+            self.active_lane = lane
+
     def start_stop_callback(self, msg):
         command = msg.data.strip().lower()
-        if command == 'auto':
-            self.get_logger().info('Starting autonomous lane following.')
-            self.start = True
-            self.finished = False
-            self.start_x = None
-            self.distance_traveled = 0.0
-            self.integral = 0.0
-            self.prev_error = 0.0
-            self.lost_lane_start = None
-            if self.imu_ready:
-                self.target_yaw = self.yaw
+        if command in ('start_task1', 'start_task2', 'auto'):
+            if self.estop:
+                self.get_logger().warn(f'Ignoring "{command}" while EMERGENCY STOP is active.')
+                return
+            if command == 'start_task1':
+                self.enable_avoidance = False
+                self.get_logger().info('Starting Task 1 (lane following only).')
+            elif command == 'start_task2':
+                self.enable_avoidance = True
+                self.get_logger().info('Starting Task 2 (lane following + obstacle avoidance).')
+            else:
+                self.get_logger().info('Starting autonomous lane following.')
+            self._begin_run()
         elif command == 'stop':
             self.get_logger().info('Stopping autonomous lane following.')
-            self.start = False
-            self.target_yaw = None
-            self.integral = 0.0
-            self.prev_error = 0.0
-            self.lost_lane_start = None
-            self.pub.publish(Twist())
+            self._stop_run()
         else:
-            self.get_logger().warn(f'Unknown /gui_command: {msg.data}')
+            self.get_logger().warn(f'Unknown command: {msg.data}')
 
     def imu_callback(self, msg):
         self.yaw = normalize_angle(math.radians(msg.z))
         self.imu_ready = True
+        if self.idle_ref_yaw is None:
+            self.idle_ref_yaw = self.yaw
         if self.start and self.target_yaw is None:
             self.target_yaw = self.yaw
 
@@ -147,7 +191,19 @@ class LineFollower(Node):
         if dt <= 0.0 or dt > 0.5:
             dt = 0.05
 
+        if self.imu_ready:
+            ref_yaw = self.target_yaw if self.target_yaw is not None else self.idle_ref_yaw
+            if ref_yaw is not None:
+                # + = robot points left of road heading
+                heading_err = normalize_angle(self.yaw - ref_yaw)
+                self.heading_err_pub.publish(Float32(data=float(heading_err)))
+
+        if self.estop:
+            self.state_pub.publish(String(data='ESTOP'))
+            return
+
         if not self.start:
+            self.state_pub.publish(String(data='IDLE'))
             return
 
         # Optional 10 m finish-line stop
@@ -157,14 +213,19 @@ class LineFollower(Node):
                 self.get_logger().info(
                     f'10 m track completed! Distance={self.distance_traveled:.2f} m'
                 )
+            self.state_pub.publish(String(data='FINISHED'))
             self.pub.publish(Twist())
             return
 
         # Yield control to position_pid_node during Task 2 obstacle avoidance
         if self.enable_avoidance and (self.obstacle_avoidance or self.obstacle_detected):
+            switch_state = 'SWITCH_LEFT' if self.active_lane == 'RIGHT' else 'SWITCH_RIGHT'
+            self.state_pub.publish(String(data=switch_state))
             self.was_avoiding = True
             self.integral = 0.0
             return
+
+        self.state_pub.publish(String(data='LANE_FOLLOWING'))
 
         if self.was_avoiding:
             self.was_avoiding = False

@@ -9,6 +9,7 @@ using pure differential-drive commands (linear.y = 0).
 import math
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 
 from geometry_msgs.msg import Pose2D, Twist
 from nav_msgs.msg import Odometry
@@ -53,12 +54,16 @@ class PositionPIDNode(Node):
         self.has_target = False
         self.phase = 'TURN'
 
+        self.estop = False
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.status_pub = self.create_publisher(Bool, '/goal_reached', 10)
 
+        estop_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.odom_sub = self.create_subscription(Odometry, '/odom', self.odom_callback, 10)
         self.target_sub = self.create_subscription(Pose2D, '/target_pose', self.target_callback, 10)
         self.gui_sub = self.create_subscription(String, '/gui_command', self.gui_callback, 10)
+        self.amr_cmd_sub = self.create_subscription(String, '/amr/command', self.gui_callback, 10)
+        self.estop_sub = self.create_subscription(Bool, '/amr/estop', self.estop_callback, estop_qos)
 
         self.timer = self.create_timer(0.05, self.control_loop)  # 20 Hz
         self.get_logger().info('Differential-Drive Position PID Node Started')
@@ -71,12 +76,22 @@ class PositionPIDNode(Node):
             return math.copysign(min_val, value)
         return max(min(value, max_val), -max_val)
 
-    def gui_callback(self, msg):
-        if msg.data.strip().lower() == 'stop':
+    def estop_callback(self, msg):
+        self.estop = bool(msg.data)
+        if self.estop:
             self.has_target = False
             self.stop_robot()
             self.status_pub.publish(Bool(data=True))
-            self.get_logger().info('Position PID canceled by stop command.')
+            self.get_logger().warn('Position PID halted by EMERGENCY STOP.')
+
+    def gui_callback(self, msg):
+        cmd = msg.data.strip().lower()
+        if cmd in ('stop', 'start_task1', 'start_task2'):
+            self.has_target = False
+            if cmd == 'stop':
+                self.stop_robot()
+            self.status_pub.publish(Bool(data=True))
+            self.get_logger().info(f'Position PID cleared by "{cmd}" command.')
 
     def odom_callback(self, msg):
         self.x = msg.pose.pose.position.x
@@ -86,6 +101,8 @@ class PositionPIDNode(Node):
         self.yaw = math.atan2(2.0 * qw * qz, 1.0 - 2.0 * qz * qz)
 
     def target_callback(self, msg):
+        if self.estop:
+            return
         self.target_x = msg.x
         self.target_y = msg.y
         self.target_yaw = self.normalize_angle(msg.theta)
@@ -112,7 +129,7 @@ class PositionPIDNode(Node):
         self.cmd_pub.publish(Twist())
 
     def control_loop(self):
-        if not self.has_target:
+        if self.estop or not self.has_target:
             return
 
         dx_world = self.target_x - self.x

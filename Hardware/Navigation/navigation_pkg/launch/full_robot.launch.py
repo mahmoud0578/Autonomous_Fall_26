@@ -67,11 +67,10 @@ def generate_launch_description():
             }],
             output='screen',
         ),
-        # Task 2 obstacle detection & lane-switching stack
+        # Obstacle detection (always active so GUI distance health works in both Task 1 & 2)
         Node(
             package='my_auto_sensors',
             executable='obstacle_detect.py',
-            condition=is_task2,
             parameters=[{
                 'threshold_mm': 450,
                 'debounce_hits': 2,
