@@ -124,7 +124,7 @@ def generate_launch_description():
         DeclareLaunchArgument('task', default_value='2'),
         DeclareLaunchArgument('auto_start', default_value='false'),
         DeclareLaunchArgument('use_ekf', default_value='true'),
-        DeclareLaunchArgument('use_ir_sensors', default_value='true'),
+        DeclareLaunchArgument('use_ir_sensors', default_value='false'),
         DeclareLaunchArgument('enable_auto_stop', default_value='false'),
         DeclareLaunchArgument('camera_source', default_value='auto'),
         DeclareLaunchArgument('use_serial_bridge', default_value='true'),

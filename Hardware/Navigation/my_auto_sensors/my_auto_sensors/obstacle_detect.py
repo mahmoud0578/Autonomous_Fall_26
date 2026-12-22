@@ -31,37 +31,39 @@ class ObstacleDetectorNode(Node):
     def __init__(self):
         super().__init__('obstacle_detector_node')
 
-        self.declare_parameter('offset_mm', 70)
+        self.declare_parameter('offset_mm', 0)
+        self.declare_parameter('min_valid_mm', 40)        # Reject <4 cm housing/wire glare
         self.declare_parameter('threshold_mm', 450)       # 45 cm trigger distance
         self.declare_parameter('debounce_hits', 2)        # Consecutive hits needed to trigger
         self.declare_parameter('xshut_pins', [27, 22, 23])
         self.declare_parameter('tof_addresses', [0x30, 0x31, 0x32])
         self.declare_parameter('tof_names', ['left', 'center', 'right'])
-        self.declare_parameter('use_ir_sensors', True)
+        self.declare_parameter('use_ir_sensors', False)
         self.declare_parameter('ir_active_low', True)     # True for LOW-on-detect IR modules
         self.declare_parameter('ir_pins', [4, 14, 15, 17])
 
         self.xshut_devices = []
         self.tof_sensors = {}       # name -> VL53L0X instance
         self.tof_pubs = {}          # name -> Publisher(Float32)
+        self.tof_names = [str(n) for n in self.get_parameter('tof_names').value]
+        self.xshut_pins = [int(p) for p in self.get_parameter('xshut_pins').value]
+        self.tof_addresses = [int(a) for a in self.get_parameter('tof_addresses').value]
+        self.consec_errors = 0
         self.last_err_log = 0.0
+        self.last_hit_log = 0.0
 
-        xshut_pins = [int(p) for p in self.get_parameter('xshut_pins').value]
-        tof_addresses = [int(a) for a in self.get_parameter('tof_addresses').value]
-        tof_names = [str(n) for n in self.get_parameter('tof_names').value]
-
-        for name in tof_names:
+        for name in self.tof_names:
             self.tof_pubs[name] = self.create_publisher(Float32, f'/tof_front_{name}', 10)
 
         # --- 1. Multi-VL53L0X XSHUT Address Assignment ---
         try:
             self.i2c = busio.I2C(board.SCL, board.SDA)
-            self.initialize_multi_tof(tof_names, xshut_pins, tof_addresses)
+            self.initialize_multi_tof(self.tof_names, self.xshut_pins, self.tof_addresses)
         except Exception as e:
             self.get_logger().error(
                 f'I2C / ToF initialization failed ({e}). '
                 'Check wiring: SDA->GPIO2(Pin3), SCL->GPIO3(Pin5), VIN->3.3V, GND->GND, '
-                f'XSHUT->{xshut_pins}.'
+                f'XSHUT->{self.xshut_pins}.'
             )
 
         # --- 2. Optional IR Obstacle Proximity Setup ---
@@ -93,9 +95,14 @@ class ObstacleDetectorNode(Node):
             return
 
         # Step 1: Pull ALL XSHUT pins LOW (puts every VL53L0X into hardware shutdown/reset)
-        for pin in xshut_pins[:count]:
-            dev = OutputDevice(pin, active_high=True, initial_value=False)
-            self.xshut_devices.append(dev)
+        if not self.xshut_devices:
+            for pin in xshut_pins[:count]:
+                dev = OutputDevice(pin, active_high=True, initial_value=False)
+                self.xshut_devices.append(dev)
+        else:
+            for dev in self.xshut_devices:
+                dev.off()
+        self.tof_sensors.clear()
         time.sleep(0.1)
 
         # Step 2: Wake each sensor one at a time with XSHUT reset pulse and non-blocking I2C timeout
@@ -135,9 +142,12 @@ class ObstacleDetectorNode(Node):
 
     def timer_callback(self):
         raw_hit = False
+        hit_source = ''
         min_distance_m = math.inf
         offset = int(self.get_parameter('offset_mm').value)
+        min_valid = int(self.get_parameter('min_valid_mm').value)
         threshold = int(self.get_parameter('threshold_mm').value)
+        any_error = False
 
         for name, pub in self.tof_pubs.items():
             dist_m = math.inf
@@ -145,28 +155,47 @@ class ObstacleDetectorNode(Node):
             if sensor is not None:
                 try:
                     raw_distance = sensor.range
-                    if 0 < raw_distance < 8000:
+                    if min_valid <= raw_distance < 8000:
                         corrected_mm = max(0, raw_distance - offset)
                         dist_m = corrected_mm / 1000.0
                         if dist_m < min_distance_m:
                             min_distance_m = dist_m
                         if corrected_mm < threshold:
                             raw_hit = True
+                            hit_source = f'{name}={corrected_mm}mm'
                 except Exception as e:
+                    any_error = True
                     now_s = time.time()
                     if now_s - self.last_err_log > 2.0:
                         self.get_logger().error(f'Error reading VL53L0X [{name}]: {e}')
                         self.last_err_log = now_s
             pub.publish(Float32(data=float(dist_m)))
 
+        if any_error:
+            self.consec_errors += 1
+            if self.consec_errors >= 10:
+                self.get_logger().warn('Repeated VL53L0X I2C errors — re-initializing ToF array...')
+                self.consec_errors = 0
+                try:
+                    self.initialize_multi_tof(self.tof_names, self.xshut_pins, self.tof_addresses)
+                except Exception as e:
+                    self.get_logger().error(f'ToF re-init failed: {e}')
+        else:
+            self.consec_errors = 0
+
         for pin, sensor in self.ir_sensors.items():
             if sensor.is_active:
                 raw_hit = True
+                hit_source = f'IR_GPIO_{pin}'
                 self.get_logger().debug(f'IR proximity sensor GPIO {pin} triggered')
 
         required_hits = max(1, int(self.get_parameter('debounce_hits').value))
         if raw_hit:
             self.hit_count = min(self.hit_count + 1, required_hits)
+            now_s = time.time()
+            if self.hit_count >= required_hits and now_s - self.last_hit_log > 1.5:
+                self.get_logger().info(f'Obstacle detected ({hit_source}, threshold={threshold}mm)')
+                self.last_hit_log = now_s
         else:
             self.hit_count = 0
 
