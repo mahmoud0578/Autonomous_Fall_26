@@ -25,9 +25,11 @@ class EspSerialBridgeNode(Node):
 
         self.declare_parameter('port', 'auto')
         self.declare_parameter('baud', 115200)
+        self.declare_parameter('command_mode', 'pwm')  # 'pwm' -> 'P fl fr bl br', 'rpm' -> 'W fl fr bl br'
 
         self.port_param = str(self.get_parameter('port').value)
         self.baud = int(self.get_parameter('baud').value)
+        self.command_mode = str(self.get_parameter('command_mode').value).strip().lower()
 
         qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
         estop_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -49,7 +51,7 @@ class EspSerialBridgeNode(Node):
         self.io_thread = threading.Thread(target=self._serial_loop, daemon=True)
         self.io_thread.start()
         self.get_logger().info(
-            f'ESP32-S3 serial bridge started (port={self.port_param}, baud={self.baud})'
+            f'ESP32-S3 serial bridge started (port={self.port_param}, baud={self.baud}, mode={self.command_mode})'
         )
 
     def _find_port(self):
@@ -91,7 +93,12 @@ class EspSerialBridgeNode(Node):
         if self.estop:
             line = 'S\n'
         else:
-            line = f'W {int(msg.data[0])} {int(msg.data[1])} {int(msg.data[2])} {int(msg.data[3])}\n'
+            d0, d1, d2, d3 = int(msg.data[0]), int(msg.data[1]), int(msg.data[2]), int(msg.data[3])
+            if d0 == 0 and d1 == 0 and d2 == 0 and d3 == 0:
+                line = 'S\n'
+            else:
+                prefix = 'P' if self.command_mode == 'pwm' else 'W'
+                line = f'{prefix} {d0} {d1} {d2} {d3}\n'
         with self.ser_lock:
             if self.ser is not None:
                 try:

@@ -32,15 +32,15 @@ class LineFollower(Node):
         self.declare_parameter('enable_avoidance', True)
         self.declare_parameter('enable_auto_stop', False)
         self.declare_parameter('track_length_m', 10.0)
-        self.declare_parameter('cruise_speed', 0.04)     # Tune upward once lane tracking is steady
-        self.declare_parameter('min_speed', 0.02)
-        self.declare_parameter('blind_speed', 0.02)
-        self.declare_parameter('kp_lane', 0.35)
+        self.declare_parameter('cruise_speed', 0.10)     # Maps to max_pwm (230) in PWM mode
+        self.declare_parameter('min_speed', 0.06)
+        self.declare_parameter('blind_speed', 0.08)
+        self.declare_parameter('kp_lane', 0.55)
         self.declare_parameter('ki_lane', 0.02)
-        self.declare_parameter('kd_lane', 0.08)
-        self.declare_parameter('kp_yaw', 0.25)
-        self.declare_parameter('kp_yaw_hold', 0.60)
-        self.declare_parameter('max_w', 0.50)
+        self.declare_parameter('kd_lane', 0.10)
+        self.declare_parameter('kp_yaw', 0.30)
+        self.declare_parameter('kp_yaw_hold', 0.65)
+        self.declare_parameter('max_w', 0.80)
         self.declare_parameter('max_blind_time', 2.0)
 
         self.start = bool(self.get_parameter('auto_start').value)
