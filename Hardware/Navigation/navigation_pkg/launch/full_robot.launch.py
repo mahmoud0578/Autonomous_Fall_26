@@ -24,10 +24,17 @@ def generate_launch_description():
     use_ir_sensors = LaunchConfiguration('use_ir_sensors')
     enable_auto_stop = LaunchConfiguration('enable_auto_stop')
     camera_source = LaunchConfiguration('camera_source')
+    use_serial_bridge = LaunchConfiguration('use_serial_bridge')
 
     is_task2 = IfCondition(PythonExpression(["'", task, "' == '2'"]))
 
     base_nodes = [
+        Node(
+            package='mecanum_controller_pkg',
+            executable='esp_serial_bridge',
+            condition=IfCondition(use_serial_bridge),
+            output='screen',
+        ),
         Node(
             package='imu_pkg',
             executable='imu_node',
@@ -121,6 +128,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_ir_sensors', default_value='true'),
         DeclareLaunchArgument('enable_auto_stop', default_value='false'),
         DeclareLaunchArgument('camera_source', default_value='auto'),
+        DeclareLaunchArgument('use_serial_bridge', default_value='true'),
         *base_nodes,
         camera_nodes,
     ])

@@ -20,6 +20,7 @@ setup(
         'console_scripts': [
             'mecanum_controller_node = mecanum_controller_pkg.mecanum_controller_node:main',
             'mecanum_odometry_node = mecanum_controller_pkg.mecanum_odometry_node:main',
+            'esp_serial_bridge = mecanum_controller_pkg.esp_serial_bridge_node:main',
         ],
     },
 )

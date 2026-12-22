@@ -96,7 +96,7 @@ class ObstacleDetectorNode(Node):
             self.xshut_devices.append(dev)
         time.sleep(0.1)
 
-        # Step 2: Wake each sensor one at a time and assign its unique I2C address
+        # Step 2: Wake each sensor one at a time with XSHUT reset pulse and non-blocking I2C timeout
         default_addr = 0x29
         for idx in range(count):
             name = names[idx]
@@ -104,15 +104,17 @@ class ObstacleDetectorNode(Node):
             target_addr = addresses[idx]
             dev = self.xshut_devices[idx]
 
-            dev.on()
-            time.sleep(0.05)
-
             initialized = False
             for attempt in range(3):
+                dev.off()
+                time.sleep(0.08)
+                dev.on()
+                time.sleep(0.10)
                 try:
-                    sensor = adafruit_vl53l0x.VL53L0X(self.i2c, address=default_addr)
+                    sensor = adafruit_vl53l0x.VL53L0X(self.i2c, address=default_addr, io_timeout_s=0.6)
                     if target_addr != default_addr:
                         sensor.set_address(target_addr)
+                    sensor.io_timeout_s = 0.20
                     self.tof_sensors[name] = sensor
                     self.get_logger().info(
                         f'VL53L0X [{name}] (XSHUT GPIO {pin}) initialized at {hex(target_addr)}'
@@ -124,8 +126,6 @@ class ObstacleDetectorNode(Node):
                         self.get_logger().error(
                             f'VL53L0X [{name}] (XSHUT GPIO {pin}) failed at {hex(default_addr)}: {e}'
                         )
-                    else:
-                        time.sleep(0.05)
 
             if not initialized:
                 # Keep failed sensor off so it cannot conflict with subsequent sensors on 0x29
