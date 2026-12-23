@@ -85,7 +85,7 @@ class ObstacleDetectorNode(Node):
         self.publisher_ = self.create_publisher(Bool, '/obstacle_detected', 10)
         self.dist_pub = self.create_publisher(Float32, '/obstacle_distance', 10)
         self.range_pub = self.create_publisher(Range, '/ultrasonic/range', 10)
-        self.timer = self.create_timer(0.05, self.timer_callback)  # 20 Hz
+        self.timer = self.create_timer(0.10, self.timer_callback)  # 10 Hz (avoids I2C saturation with 3x VL53L0X + IMU)
 
     def initialize_multi_tof(self, names, xshut_pins, addresses):
         """Hold all XSHUT pins LOW to reset all VL53L0X sensors, then wake and address one by one."""
@@ -173,7 +173,7 @@ class ObstacleDetectorNode(Node):
 
         if any_error:
             self.consec_errors += 1
-            if self.consec_errors >= 10:
+            if self.consec_errors >= 3:
                 self.get_logger().warn('Repeated VL53L0X I2C errors — re-initializing ToF array...')
                 self.consec_errors = 0
                 try:

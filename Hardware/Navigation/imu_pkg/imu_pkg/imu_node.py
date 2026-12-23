@@ -48,7 +48,7 @@ class ImuNode(Node):
         self.declare_parameter('i2c_bus', 1)
         self.declare_parameter('i2c_address', 0x68)
         self.declare_parameter('frame_id', 'imu_link')
-        self.declare_parameter('publish_rate', 50.0)
+        self.declare_parameter('publish_rate', 25.0)
         self.declare_parameter('calibration_samples', 200)
         self.declare_parameter('lowpass_alpha', 0.8)
         self.declare_parameter('complementary_alpha', 0.98)
