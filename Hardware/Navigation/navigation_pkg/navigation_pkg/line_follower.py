@@ -37,10 +37,10 @@ class LineFollower(Node):
         self.declare_parameter('task2_cruise_speed', 0.092)  # Bilateral PWM headroom + crisp obstacle stops
         self.declare_parameter('task2_min_speed', 0.080)
         self.declare_parameter('blind_speed', 0.09)
-        self.declare_parameter('kp_lane', 3.20)          # Crisp lateral snap-to-center (near_offset / 0.20 m)
-        self.declare_parameter('ki_lane', 0.35)          # Cancels left/right mechanical motor trim drift
-        self.declare_parameter('kd_lane', 0.25)          # Fresh-frame camera derivative damping
-        self.declare_parameter('kp_slope', 12.0)         # Stanley camera-heading alignment (kills S-curve weaving!)
+        self.declare_parameter('kp_lane', 4.20)          # Crisp lateral snap-to-center tuned for 180..240 PWM band
+        self.declare_parameter('ki_lane', 0.40)          # Cancels left/right mechanical motor trim drift
+        self.declare_parameter('kd_lane', 0.30)          # Fresh-frame camera derivative damping
+        self.declare_parameter('kp_slope', 15.0)         # Stanley camera-heading alignment (kills S-curve weaving!)
         self.declare_parameter('kp_yaw', 0.00)           # Don't fight camera alignment; IMU holds during dropouts
         self.declare_parameter('kp_yaw_hold', 0.80)
         self.declare_parameter('max_w', 2.60)

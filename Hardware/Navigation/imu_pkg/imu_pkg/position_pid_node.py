@@ -21,14 +21,14 @@ class PositionPIDNode(Node):
         super().__init__('position_pid_node')
 
         self.declare_parameter('kp_dist', 1.0)
-        self.declare_parameter('kp_steer', 2.2)
+        self.declare_parameter('kp_steer', 1.6)
         self.declare_parameter('kp_final_yaw', 1.8)
-        self.declare_parameter('max_v', 0.12)
-        self.declare_parameter('min_v', 0.10)
+        self.declare_parameter('max_v', 0.10)
+        self.declare_parameter('min_v', 0.09)
         self.declare_parameter('max_w', 1.20)
         self.declare_parameter('min_w', 0.70)
         self.declare_parameter('pos_tolerance', 0.04)
-        self.declare_parameter('yaw_tolerance_deg', 3.0)
+        self.declare_parameter('yaw_tolerance_deg', 4.0)
         self.declare_parameter('align_angle_deg', 25.0)
 
         self.kp_dist = float(self.get_parameter('kp_dist').value)
@@ -143,12 +143,13 @@ class PositionPIDNode(Node):
         if self.phase == 'DRIVE':
             remaining_along_path = dx_world * self.dir_x + dy_world * self.dir_y
 
-            if distance <= self.pos_tolerance or remaining_along_path <= 0.02:
+            if distance <= self.pos_tolerance or remaining_along_path <= 0.03:
                 self.phase = 'TURN'
                 self.get_logger().info('Arrived at XY, locking into final rotation...')
             else:
-                target_heading = math.atan2(dy_world, dx_world)
-                heading_err = self.normalize_angle(target_heading - self.yaw)
+                # Hold exact constant diagonal heading (prevents atan2 swerve near endpoint
+                # and keeps RIGHT->LEFT and LEFT->RIGHT crossings 100% symmetric!)
+                heading_err = self.normalize_angle(self.target_yaw - self.yaw)
 
                 if abs(heading_err) > self.align_angle:
                     cmd.linear.x = 0.0
@@ -156,8 +157,8 @@ class PositionPIDNode(Node):
                         self.kp_steer * heading_err, self.min_w, self.max_w
                     )
                 else:
-                    vx = max(self.min_v, min(self.kp_dist * distance, self.max_v))
-                    wz = max(-self.max_w, min(self.kp_steer * heading_err, self.max_w))
+                    vx = max(self.min_v, min(self.kp_dist * remaining_along_path, self.max_v))
+                    wz = max(-0.65, min(self.kp_steer * heading_err, 0.65))
                     cmd.linear.x = vx
                     cmd.angular.z = wz
 

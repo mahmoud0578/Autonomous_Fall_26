@@ -37,8 +37,8 @@ class MotionSequence(Node):
         self.declare_parameter('lane_shift_dist', 0.40)  # Exact 40 cm center-to-center lane spacing
         self.declare_parameter('turn_angle_deg', 45.0)   # Diagonal switch avoids tape clipping in 40 cm lane
         self.declare_parameter('stop_pause_sec', 0.30)   # Dead-stop before backing up / pivoting
-        self.declare_parameter('backup_dist', 0.16)      # Straight reverse (m) to give ~30 cm front turning clearance
-        self.declare_parameter('backup_speed', 0.075)    # Smooth reverse cmd speed (m/s, avoids coast overshoot)
+        self.declare_parameter('backup_dist', 0.20)      # Straight reverse (~22 cm w/ coast) clears 40 cm bumper for pure spin
+        self.declare_parameter('backup_speed', 0.045)    # Smooth ~207 PWM straight reverse (both sides always negative)
         self.declare_parameter('pass_dist', 0.0)         # Hand back to camera lane-follower immediately once straight
         self.declare_parameter('cooldown_sec', 2.2)      # Prevent double-triggering on same obstacle
 
@@ -208,7 +208,7 @@ class MotionSequence(Node):
                 if self.backup_dist > 0.01:
                     self.backup_start_x = self.pose.position.x
                     self.backup_start_y = self.pose.position.y
-                    self.backup_deadline = now + rclpy.duration.Duration(seconds=1.8)
+                    self.backup_deadline = now + rclpy.duration.Duration(seconds=2.2)
                     self.state = 11
                     self.get_logger().info(f'Backing up {self.backup_dist:.2f} m for turn clearance...')
                 else:
@@ -230,7 +230,7 @@ class MotionSequence(Node):
                 cmd = Twist()
                 cmd.linear.x = -self.backup_speed
                 yaw_err = normalize_angle(self.road_yaw - self.yaw)
-                cmd.angular.z = max(-0.4, min(0.4, 1.2 * yaw_err))
+                cmd.angular.z = max(-0.20, min(0.20, 0.8 * yaw_err))
                 self.cmd_pub.publish(cmd)
 
         # 12 -> Brief settle after backup before starting 45 deg turn

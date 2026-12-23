@@ -24,7 +24,8 @@ class DiffDriveControllerNode(Node):
         self.declare_parameter('use_raw_pwm', True)      # True -> output PWM (-max_pwm..max_pwm)
         self.declare_parameter('four_wheel_drive', True) # Drive all 4 wheels [L, R, L, R]
         self.declare_parameter('max_pwm', 240)           # Peak PWM (matches ESP32 PWM_MAX=240)
-        self.declare_parameter('min_pwm', 210)           # Minimum PWM for in-place spin / reverse kick
+        self.declare_parameter('min_pwm', 180)           # Minimum active motor PWM (180..240, never stalls/hums)
+        self.declare_parameter('spin_pwm', 240)          # Full symmetric PWM for pure in-place 4WD rotation
         self.declare_parameter('ref_wheel_speed', 0.10)  # Wheel linear speed (m/s) that maps to max_pwm
         self.declare_parameter('rpm_gain', 4.0)
         self.declare_parameter('max_cmd', 240)
@@ -36,6 +37,7 @@ class DiffDriveControllerNode(Node):
         self.four_wheel_drive = bool(self.get_parameter('four_wheel_drive').value)
         self.max_pwm = int(self.get_parameter('max_pwm').value)
         self.min_pwm = int(self.get_parameter('min_pwm').value)
+        self.spin_pwm = int(self.get_parameter('spin_pwm').value)
         self.ref_wheel_speed = float(self.get_parameter('ref_wheel_speed').value)
         self.rpm_gain = float(self.get_parameter('rpm_gain').value)
         self.max_cmd = int(self.get_parameter('max_cmd').value)
@@ -100,19 +102,15 @@ class DiffDriveControllerNode(Node):
         return w * 60.0 / (2.0 * math.pi)
 
     def speed_to_pwm(self, v_mps, in_place_spin=False):
-        if abs(v_mps) < 0.003:
+        if abs(v_mps) < 0.005:
             return 0
-        norm = min(1.0, abs(v_mps) / max(0.01, self.ref_wheel_speed))
         if in_place_spin:
-            # Pure rotation needs high torque on 4WD rubber tires
-            mag = self.min_pwm + (self.max_pwm - self.min_pwm) * norm
-            return self.clamp(math.copysign(mag, v_mps))
-        if v_mps < 0.0:
-            # Sharp lane correction reversing the inner wheel: kick past deadband
-            mag = max(180.0, norm * self.max_pwm)
-            return self.clamp(-mag)
-        # Forward driving: full proportional 0..max_pwm so inner wheel can drop cleanly to turn fast
-        return self.clamp(norm * self.max_pwm)
+            # Pure 4WD skid-steer rotation in place: symmetric +/-spin_pwm so neither side stalls
+            return self.clamp(math.copysign(self.spin_pwm, v_mps))
+        norm = min(1.0, abs(v_mps) / max(0.01, self.ref_wheel_speed))
+        # Every active motor command stays strictly in [min_pwm (180) .. max_pwm (240)]
+        mag = self.min_pwm + (self.max_pwm - self.min_pwm) * norm
+        return self.clamp(math.copysign(mag, v_mps))
 
     def publish_wheel_cmds(self):
         now = self.get_clock().now()
