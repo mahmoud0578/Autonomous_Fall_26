@@ -33,8 +33,8 @@ class ObstacleDetectorNode(Node):
 
         self.declare_parameter('offset_mm', 0)
         self.declare_parameter('min_valid_mm', 40)        # Reject <4 cm housing/wire glare
-        self.declare_parameter('threshold_mm', 300)       # 30 cm trigger distance (gives turning room before box enters camera)
-        self.declare_parameter('debounce_hits', 2)        # Consecutive hits needed to trigger
+        self.declare_parameter('threshold_mm', 130)       # 13 cm trigger (safely below 150-205 mm floor reflection)
+        self.declare_parameter('debounce_hits', 1)        # Instant trigger once 2+ sensors agree simultaneously
         self.declare_parameter('min_sensors_hit', 2)      # Require 2+ ToF sensors below threshold (rejects single-sensor floor glare)
         self.declare_parameter('enabled_sensors', ['left', 'center', 'right'])
         self.declare_parameter('xshut_pins', [27, 22, 23])
@@ -87,7 +87,7 @@ class ObstacleDetectorNode(Node):
         self.publisher_ = self.create_publisher(Bool, '/obstacle_detected', 10)
         self.dist_pub = self.create_publisher(Float32, '/obstacle_distance', 10)
         self.range_pub = self.create_publisher(Range, '/ultrasonic/range', 10)
-        self.timer = self.create_timer(0.10, self.timer_callback)  # 10 Hz (avoids I2C saturation with 3x VL53L0X + IMU)
+        self.timer = self.create_timer(0.067, self.timer_callback)  # 15 Hz fast stop reaction without I2C saturation
 
     def initialize_multi_tof(self, names, xshut_pins, addresses):
         """Hold all XSHUT pins LOW to reset all VL53L0X sensors, then wake and address one by one."""

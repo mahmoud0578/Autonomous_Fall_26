@@ -1,4 +1,4 @@
-"""Main window: layout and the 20 Hz update loop."""
+"""Main window: layout and the 8 Hz update loop (low-power Pi 5 profile)."""
 import math
 
 from PyQt5.QtCore import QEvent, Qt, QTimer
@@ -94,7 +94,7 @@ class MainWindow(QWidget):
         self.select_task(1)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(50)
+        self.timer.start(125)  # 8 Hz cuts Pi 5 GUI/VNC current spikes by ~60%
         self.resize(1280, 770)
         self.setMinimumSize(1060, 710)
 

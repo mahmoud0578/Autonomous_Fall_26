@@ -37,8 +37,8 @@ class MotionSequence(Node):
         self.declare_parameter('lane_shift_dist', 0.40)  # Exact 40 cm center-to-center lane spacing
         self.declare_parameter('turn_angle_deg', 45.0)   # Diagonal switch avoids tape clipping in 40 cm lane
         self.declare_parameter('stop_pause_sec', 0.30)   # Dead-stop before backing up / pivoting
-        self.declare_parameter('backup_dist', 0.12)      # Straight reverse (m) to give front clearance to turn
-        self.declare_parameter('backup_speed', 0.09)     # Reverse cmd speed (m/s)
+        self.declare_parameter('backup_dist', 0.16)      # Straight reverse (m) to give ~30 cm front turning clearance
+        self.declare_parameter('backup_speed', 0.075)    # Smooth reverse cmd speed (m/s, avoids coast overshoot)
         self.declare_parameter('pass_dist', 0.0)         # Hand back to camera lane-follower immediately once straight
         self.declare_parameter('cooldown_sec', 2.2)      # Prevent double-triggering on same obstacle
 
@@ -136,6 +136,12 @@ class MotionSequence(Node):
 
     def obs_callback(self, msg):
         self.obstacle_detected = msg.data
+        if self.obstacle_detected and self.start and not self.estop and self.state == 0:
+            now = self.get_clock().now()
+            if self.cooldown_until is None or now >= self.cooldown_until:
+                # Zero-latency dead-stop immediately on ToF hit
+                self.obs_avoid_pub.publish(Bool(data=True))
+                self.cmd_pub.publish(Twist())
 
     def obs_dist_callback(self, msg):
         self.obstacle_dist = float(msg.data) if math.isfinite(msg.data) else math.inf
@@ -175,7 +181,7 @@ class MotionSequence(Node):
             # Track clean straight road heading while centered and clear of obstacle
             if self.clean_road_yaw is None:
                 self.clean_road_yaw = self.yaw
-            elif abs(self.lane_offset) < 0.04 and self.obstacle_dist > 0.35:
+            elif abs(self.lane_offset) < 0.04 and not self.obstacle_detected:
                 diff = normalize_angle(self.yaw - self.clean_road_yaw)
                 self.clean_road_yaw = normalize_angle(self.clean_road_yaw + 0.04 * diff)
 
@@ -202,7 +208,7 @@ class MotionSequence(Node):
                 if self.backup_dist > 0.01:
                     self.backup_start_x = self.pose.position.x
                     self.backup_start_y = self.pose.position.y
-                    self.backup_deadline = now + rclpy.duration.Duration(seconds=1.5)
+                    self.backup_deadline = now + rclpy.duration.Duration(seconds=1.8)
                     self.state = 11
                     self.get_logger().info(f'Backing up {self.backup_dist:.2f} m for turn clearance...')
                 else:

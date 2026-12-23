@@ -32,8 +32,10 @@ class LineFollower(Node):
         self.declare_parameter('enable_avoidance', True)
         self.declare_parameter('enable_auto_stop', False)
         self.declare_parameter('track_length_m', 10.0)
-        self.declare_parameter('cruise_speed', 0.12)     # Full PWM 240 straight cruise
+        self.declare_parameter('cruise_speed', 0.12)     # Full PWM 240 straight cruise (Task 1)
         self.declare_parameter('min_speed', 0.09)
+        self.declare_parameter('task2_cruise_speed', 0.095)  # Controlled Task 2 speed for crisp obstacle stops
+        self.declare_parameter('task2_min_speed', 0.085)
         self.declare_parameter('blind_speed', 0.10)
         self.declare_parameter('kp_lane', 3.50)          # Fast 4WD snap-to-center (drops/reverses inner wheel)
         self.declare_parameter('ki_lane', 0.05)
@@ -49,6 +51,8 @@ class LineFollower(Node):
         self.track_length = float(self.get_parameter('track_length_m').value)
         self.cruise_speed = float(self.get_parameter('cruise_speed').value)
         self.min_speed = float(self.get_parameter('min_speed').value)
+        self.task2_cruise_speed = float(self.get_parameter('task2_cruise_speed').value)
+        self.task2_min_speed = float(self.get_parameter('task2_min_speed').value)
         self.blind_speed = float(self.get_parameter('blind_speed').value)
         self.kp_lane = float(self.get_parameter('kp_lane').value)
         self.ki_lane = float(self.get_parameter('ki_lane').value)
@@ -257,7 +261,9 @@ class LineFollower(Node):
                 wz += self.kp_yaw * yaw_err
 
             speed_scale = max(0.0, 1.0 - 0.35 * abs(err))
-            cmd.linear.x = self.min_speed + (self.cruise_speed - self.min_speed) * speed_scale
+            v_hi = self.task2_cruise_speed if self.enable_avoidance else self.cruise_speed
+            v_lo = self.task2_min_speed if self.enable_avoidance else self.min_speed
+            cmd.linear.x = v_lo + (v_hi - v_lo) * speed_scale
             cmd.angular.z = self.clamp_w(wz)
 
         # Brief dropout mode: hold straight on IMU yaw

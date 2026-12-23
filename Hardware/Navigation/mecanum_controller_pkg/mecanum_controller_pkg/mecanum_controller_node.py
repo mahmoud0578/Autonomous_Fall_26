@@ -91,6 +91,10 @@ class DiffDriveControllerNode(Node):
         self.vx = msg.linear.x
         self.wz = msg.angular.z
         self.last_cmd_time = self.get_clock().now()
+        if abs(self.vx) < 1e-4 and abs(self.wz) < 1e-4:
+            out = Int16MultiArray()
+            out.data = [0, 0, 0, 0]
+            self.wheel_cmds_pub.publish(out)
 
     def rad_s_to_rpm(self, w):
         return w * 60.0 / (2.0 * math.pi)
