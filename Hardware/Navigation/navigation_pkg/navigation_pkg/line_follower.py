@@ -32,14 +32,15 @@ class LineFollower(Node):
         self.declare_parameter('enable_avoidance', True)
         self.declare_parameter('enable_auto_stop', False)
         self.declare_parameter('track_length_m', 10.0)
-        self.declare_parameter('cruise_speed', 0.12)     # Full PWM 240 straight cruise (Task 1)
-        self.declare_parameter('min_speed', 0.09)
-        self.declare_parameter('task2_cruise_speed', 0.095)  # Controlled Task 2 speed for crisp obstacle stops
-        self.declare_parameter('task2_min_speed', 0.085)
-        self.declare_parameter('blind_speed', 0.10)
-        self.declare_parameter('kp_lane', 3.50)          # Fast 4WD snap-to-center (drops/reverses inner wheel)
-        self.declare_parameter('ki_lane', 0.05)
-        self.declare_parameter('kd_lane', 0.35)          # Damps overshoot after fast alignment
+        self.declare_parameter('cruise_speed', 0.10)     # Full PWM 240 straight without steering clamp deadzone
+        self.declare_parameter('min_speed', 0.085)
+        self.declare_parameter('task2_cruise_speed', 0.092)  # Bilateral PWM headroom + crisp obstacle stops
+        self.declare_parameter('task2_min_speed', 0.080)
+        self.declare_parameter('blind_speed', 0.09)
+        self.declare_parameter('kp_lane', 3.20)          # Crisp lateral snap-to-center (near_offset / 0.20 m)
+        self.declare_parameter('ki_lane', 0.35)          # Cancels left/right mechanical motor trim drift
+        self.declare_parameter('kd_lane', 0.25)          # Fresh-frame camera derivative damping
+        self.declare_parameter('kp_slope', 12.0)         # Stanley camera-heading alignment (kills S-curve weaving!)
         self.declare_parameter('kp_yaw', 0.00)           # Don't fight camera alignment; IMU holds during dropouts
         self.declare_parameter('kp_yaw_hold', 0.80)
         self.declare_parameter('max_w', 2.60)
@@ -57,6 +58,7 @@ class LineFollower(Node):
         self.kp_lane = float(self.get_parameter('kp_lane').value)
         self.ki_lane = float(self.get_parameter('ki_lane').value)
         self.kd_lane = float(self.get_parameter('kd_lane').value)
+        self.kp_slope = float(self.get_parameter('kp_slope').value)
         self.kp_yaw = float(self.get_parameter('kp_yaw').value)
         self.kp_yaw_hold = float(self.get_parameter('kp_yaw_hold').value)
         self.max_w = float(self.get_parameter('max_w').value)
@@ -72,6 +74,7 @@ class LineFollower(Node):
         self.create_subscription(Bool, '/amr/estop', self.estop_callback, estop_qos)
         self.create_subscription(String, '/active_lane', self.active_lane_callback, 10)
         self.create_subscription(Vector3, '/lane_detection/lane_info', self.lane_callback, 10)
+        self.create_subscription(Float32, '/lane/slope_error', self.slope_callback, 10)
         self.create_subscription(Vector3, '/imu/rpy', self.imu_callback, 10)
         self.create_subscription(Odometry, '/odom', self.odom_callback, 10)
         self.create_subscription(Bool, '/obstacle_detected', self.obstacle_detected_callback, 10)
@@ -81,6 +84,9 @@ class LineFollower(Node):
         self.active_lane = 'RIGHT'
         self.error = 0.0
         self.prev_error = 0.0
+        self.err_dot = 0.0
+        self.slope_error = 0.0
+        self.last_lane_time = None
         self.integral = 0.0
         self.confidence = 0.0
         self.yaw = 0.0
@@ -114,6 +120,8 @@ class LineFollower(Node):
         self.distance_traveled = 0.0
         self.integral = 0.0
         self.prev_error = 0.0
+        self.err_dot = 0.0
+        self.last_lane_time = None
         self.lost_lane_start = None
         if self.imu_ready:
             self.target_yaw = self.yaw
@@ -125,6 +133,8 @@ class LineFollower(Node):
         self.target_yaw = None
         self.integral = 0.0
         self.prev_error = 0.0
+        self.err_dot = 0.0
+        self.last_lane_time = None
         self.lost_lane_start = None
         self.pub.publish(Twist())
 
@@ -185,8 +195,28 @@ class LineFollower(Node):
         self.obstacle_avoidance = msg.data
 
     def lane_callback(self, msg):
-        self.error = msg.x
-        self.confidence = msg.y
+        now = self.get_clock().now()
+        new_err = float(msg.x)
+        new_conf = float(msg.y)
+        if new_conf >= 0.4 and self.last_lane_time is not None:
+            dt_cam = (now - self.last_lane_time).nanoseconds / 1e9
+            if 0.02 <= dt_cam <= 0.4:
+                raw_dot = (new_err - self.error) / dt_cam
+                # Smooth fresh-frame derivative (avoids zero-hold artifacts between 10 Hz frames)
+                self.err_dot = 0.6 * self.err_dot + 0.4 * max(-4.0, min(4.0, raw_dot))
+            else:
+                self.err_dot = 0.0
+        elif new_conf < 0.4:
+            self.err_dot = 0.0
+        self.prev_error = self.error
+        self.error = new_err
+        self.confidence = new_conf
+        if new_conf >= 0.4:
+            self.last_lane_time = now
+
+    def slope_callback(self, msg):
+        if math.isfinite(msg.data):
+            self.slope_error = float(msg.data)
 
     def control_loop(self):
         now = self.get_clock().now()
@@ -236,6 +266,8 @@ class LineFollower(Node):
             self.lost_lane_start = None
             self.integral = 0.0
             self.prev_error = 0.0
+            self.err_dot = 0.0
+            self.last_lane_time = None
             if self.imu_ready:
                 self.target_yaw = self.yaw
 
@@ -245,11 +277,15 @@ class LineFollower(Node):
         if self.confidence >= 0.4:
             self.lost_lane_start = None
             err = self.error
-            self.integral = max(-0.5, min(0.5, self.integral + err * dt))
-            deriv = (err - self.prev_error) / dt
-            self.prev_error = err
+            self.integral = max(-0.35, min(0.35, self.integral + err * dt))
 
-            wz = -(self.kp_lane * err + self.ki_lane * self.integral + self.kd_lane * deriv)
+            # Stanley lateral + camera-heading alignment + fresh-frame derivative + drift trim
+            wz = -(
+                self.kp_lane * err
+                + self.ki_lane * self.integral
+                + self.kd_lane * self.err_dot
+                + self.kp_slope * self.slope_error
+            )
 
             if self.imu_ready:
                 if self.target_yaw is None:

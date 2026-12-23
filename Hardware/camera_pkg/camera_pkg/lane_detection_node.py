@@ -33,8 +33,10 @@ class LaneDetectionNode(Node):
         self.declare_parameter('min_pixels', 150)
         self.declare_parameter('min_length_px', 35.0)    # Tape contour minimum length
         self.declare_parameter('min_aspect', 2.2)        # Tape contour elongation ratio
-        self.declare_parameter('width_at_bottom', 660)   # 40 cm lane width in px at bottom of ROI
-        self.declare_parameter('width_at_top', 240)      # 40 cm lane width in px at top of ROI
+        self.declare_parameter('min_span_y', 22)         # Reject horizontal obstacle-box edges / tile seams
+        self.declare_parameter('min_slope_ratio', 0.22)  # Require vertical span >= 22% of horizontal span
+        self.declare_parameter('width_at_bottom', 927)   # Measured 40 cm lane width at bottom of ROI (163 px)
+        self.declare_parameter('width_at_top', 208)      # Measured 40 cm lane width at top of ROI (y=0)
         self.declare_parameter('lane_width_m', 0.40)     # Physical lane width (m) for /lane/offset
         self.declare_parameter('save_debug', False)      # Keep False during timed runs
         self.declare_parameter(
@@ -51,6 +53,8 @@ class LaneDetectionNode(Node):
         self.min_pixels = int(self.get_parameter('min_pixels').value)
         self.min_length_px = float(self.get_parameter('min_length_px').value)
         self.min_aspect = float(self.get_parameter('min_aspect').value)
+        self.min_span_y = int(self.get_parameter('min_span_y').value)
+        self.min_slope_ratio = float(self.get_parameter('min_slope_ratio').value)
         self.width_at_bottom = int(self.get_parameter('width_at_bottom').value)
         self.width_at_top = int(self.get_parameter('width_at_top').value)
         self.lane_width_m = float(self.get_parameter('lane_width_m').value)
@@ -73,6 +77,9 @@ class LaneDetectionNode(Node):
         )
         self.offset_pub = self.create_publisher(
             Float32, '/lane/offset', 10
+        )
+        self.slope_pub = self.create_publisher(
+            Float32, '/lane/slope_error', 10
         )
         self.debug_image_pub = self.create_publisher(
             Image, '/lane_detection/debug_image', 10
@@ -133,6 +140,7 @@ class LaneDetectionNode(Node):
         lane_msg = Vector3()
         lane_detected = 0
         normalized_error = 0.0
+        slope_error_m = 0.0
         confidence = 0.0
         image_center_x = rw / 2.0
         lane_center_x = int(image_center_x)
@@ -149,8 +157,17 @@ class LaneDetectionNode(Node):
                 continue
 
             points = contour.reshape(-1, 2)
+            min_y = int(np.min(points[:, 1]))
             max_y = int(np.max(points[:, 1]))
+            min_x = int(np.min(points[:, 0]))
+            max_x = int(np.max(points[:, 0]))
+            span_y = max_y - min_y
+            span_x = max_x - min_x
+
+            # Reject far-horizon blobs and horizontal obstacle-box edges / tile seams
             if max_y < int(rh * 0.25):
+                continue
+            if span_y < self.min_span_y or span_y < self.min_slope_ratio * max(1, span_x):
                 continue
 
             (_, _), (box_w, box_h), _ = cv2.minAreaRect(contour)
@@ -162,6 +179,7 @@ class LaneDetectionNode(Node):
             contour_mask = np.zeros_like(mask)
             cv2.drawContours(contour_mask, [contour], -1, 255, thickness=cv2.FILLED)
 
+            # Sample anchor point near bottom for left/right classification
             found = False
             for offset in [15, 8, 0, 25, 40]:
                 sample_y = max_y - offset
@@ -180,7 +198,7 @@ class LaneDetectionNode(Node):
 
             cv2.drawContours(roi, [contour], -1, (0, 255, 255), 1)
 
-            candidate = (line_center_x, sample_y, left_x, right_x, contour)
+            candidate = (line_center_x, sample_y, left_x, right_x, contour, contour_mask, min_y, max_y)
             if line_center_x < image_center_x:
                 left_candidates.append(candidate)
             else:
@@ -190,13 +208,28 @@ class LaneDetectionNode(Node):
         best_left = max(left_candidates, key=lambda c: c[0]) if left_candidates else None
         best_right = min(right_candidates, key=lambda c: c[0]) if right_candidates else None
 
-        selected = []
-        if best_left is not None and best_right is not None:
-            measured_width = best_right[0] - best_left[0]
-            avg_y = int((best_left[1] + best_right[1]) / 2)
-            expected_width = self.estimate_lane_width_px(avg_y, rh)
+        def row_center(cmask, y):
+            xs = np.where(cmask[y, :] > 0)[0]
+            if len(xs) == 0:
+                return None
+            return 0.5 * (float(xs[0]) + float(xs[-1]))
 
-            if 0.55 * expected_width <= measured_width <= 1.50 * expected_width:
+        selected = []
+        matched_rows = []
+        if best_left is not None and best_right is not None:
+            l_mask, r_mask = best_left[5], best_right[5]
+            y_lo = max(best_left[6], best_right[6])
+            y_hi = min(best_left[7], best_right[7])
+            # Sample matched horizontal rows (exact same y on both tapes -> zero perspective bias!)
+            for y in range(max(2, y_lo + 2), min(rh - 1, y_hi - 2), 4):
+                cL = row_center(l_mask, y)
+                cR = row_center(r_mask, y)
+                if cL is not None and cR is not None:
+                    w_px = cR - cL
+                    exp_w = self.estimate_lane_width_px(y, rh)
+                    if 0.55 * exp_w <= w_px <= 1.50 * exp_w:
+                        matched_rows.append((y, cL, cR, w_px))
+            if matched_rows:
                 selected = [best_left, best_right]
             else:
                 dist_left = abs(image_center_x - best_left[0])
@@ -207,33 +240,79 @@ class LaneDetectionNode(Node):
         elif best_right is not None:
             selected = [best_right]
 
-        for line_center_x, sample_y, left_x, right_x, contour in selected:
-            cv2.drawContours(roi, [contour], -1, (0, 255, 0), 3)
-            cv2.circle(roi, (line_center_x, sample_y), 8, (0, 0, 255), -1)
+        for cand in selected:
+            cv2.drawContours(roi, [cand[4]], -1, (0, 255, 0), 3)
 
-        if len(selected) == 2:
-            lane_center_x = int((selected[0][0] + selected[1][0]) / 2)
-            lane_center_y = int((selected[0][1] + selected[1][1]) / 2)
+        offset_m = float('nan')
+        if len(selected) == 2 and matched_rows:
+            # Near band = lowest 3 matched rows; far band = highest 3 matched rows
+            near_band = matched_rows[-3:]
+            far_band = matched_rows[:3]
+
+            near_y = int(np.median([r[0] for r in near_band]))
+            near_cL = float(np.median([r[1] for r in near_band]))
+            near_cR = float(np.median([r[2] for r in near_band]))
+            near_w = max(1.0, near_cR - near_cL)
+            near_mid = 0.5 * (near_cL + near_cR)
+
+            far_y = int(np.median([r[0] for r in far_band]))
+            far_cL = float(np.median([r[1] for r in far_band]))
+            far_cR = float(np.median([r[2] for r in far_band]))
+            far_w = max(1.0, far_cR - far_cL)
+            far_mid = 0.5 * (far_cL + far_cR)
+
+            offset_m = ((near_mid - image_center_x) / near_w) * self.lane_width_m
+            far_offset_m = ((far_mid - image_center_x) / far_w) * self.lane_width_m
+            # Pure camera heading slope (meters lateral drift over ROI lookahead; 0 when parallel)
+            if near_y - far_y >= 16:
+                slope_error_m = float(np.clip(far_offset_m - offset_m, -0.25, 0.25))
+
+            normalized_error = float(np.clip(offset_m / (0.5 * self.lane_width_m), -1.5, 1.5))
+            lane_center_x = int(round(near_mid))
+            lane_center_y = near_y
             confidence = 1.0
             lane_detected = 1
-        elif len(selected) == 1:
-            line_x, y = selected[0][0], selected[0][1]
-            half_width = self.estimate_lane_width_px(y, rh) // 2
-            lane_center_x = (line_x + half_width) if line_x < image_center_x else (line_x - half_width)
-            lane_center_y = y
-            confidence = 0.5
-            lane_detected = 1
 
-        if lane_detected == 1:
-            normalized_error = (lane_center_x - image_center_x) / image_center_x
-            if len(selected) == 2:
-                lane_width_px = float(max(1, selected[1][0] - selected[0][0]))
-            else:
-                lane_width_px = float(max(1, self.estimate_lane_width_px(lane_center_y, rh)))
-            offset_m = ((lane_center_x - image_center_x) / lane_width_px) * self.lane_width_m
-            cv2.circle(roi, (lane_center_x, lane_center_y), 12, (255, 0, 255), -1)
-        else:
-            offset_m = float('nan')
+            cv2.circle(roi, (int(round(near_cL)), near_y), 7, (0, 0, 255), -1)
+            cv2.circle(roi, (int(round(near_cR)), near_y), 7, (0, 0, 255), -1)
+            cv2.line(roi, (lane_center_x, near_y), (int(round(far_mid)), far_y), (255, 255, 0), 3)
+            cv2.circle(roi, (lane_center_x, lane_center_y), 10, (255, 0, 255), -1)
+
+        elif len(selected) == 1:
+            cand = selected[0]
+            cmask, y_lo, y_hi = cand[5], cand[6], cand[7]
+            is_left = cand[0] < image_center_x
+            single_rows = []
+            for y in range(max(2, y_lo + 2), min(rh - 1, y_hi - 2), 4):
+                c = row_center(cmask, y)
+                if c is not None:
+                    w_px = float(max(1, self.estimate_lane_width_px(y, rh)))
+                    mid = (c + 0.5 * w_px) if is_left else (c - 0.5 * w_px)
+                    single_rows.append((y, c, mid, w_px))
+            if single_rows:
+                near_band = single_rows[-3:]
+                far_band = single_rows[:3]
+                near_y = int(np.median([r[0] for r in near_band]))
+                near_c = float(np.median([r[1] for r in near_band]))
+                near_mid = float(np.median([r[2] for r in near_band]))
+                near_w = float(np.median([r[3] for r in near_band]))
+                far_y = int(np.median([r[0] for r in far_band]))
+                far_mid = float(np.median([r[2] for r in far_band]))
+                far_w = float(np.median([r[3] for r in far_band]))
+
+                offset_m = ((near_mid - image_center_x) / near_w) * self.lane_width_m
+                far_offset_m = ((far_mid - image_center_x) / far_w) * self.lane_width_m
+                if near_y - far_y >= 16:
+                    slope_error_m = float(np.clip(far_offset_m - offset_m, -0.25, 0.25))
+                normalized_error = float(np.clip(offset_m / (0.5 * self.lane_width_m), -1.5, 1.5))
+                lane_center_x = int(round(near_mid))
+                lane_center_y = near_y
+                confidence = 0.5
+                lane_detected = 1
+
+                cv2.circle(roi, (int(round(near_c)), near_y), 7, (0, 0, 255), -1)
+                cv2.line(roi, (lane_center_x, near_y), (int(round(far_mid)), far_y), (255, 255, 0), 3)
+                cv2.circle(roi, (lane_center_x, lane_center_y), 10, (255, 0, 255), -1)
 
         cv2.line(roi, (rw // 2, 0), (rw // 2, rh), (255, 0, 0), 2)
 
@@ -242,6 +321,7 @@ class LaneDetectionNode(Node):
         lane_msg.z = float(lane_detected)
         self.lane_pub.publish(lane_msg)
         self.offset_pub.publish(Float32(data=float(offset_m)))
+        self.slope_pub.publish(Float32(data=float(slope_error_m)))
 
         if self.save_debug and self.save_counter < 50:
             cv2.imwrite(f'{self.save_folder}/frame_{self.save_counter}.jpg', frame)
