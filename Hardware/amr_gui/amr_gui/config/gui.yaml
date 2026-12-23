@@ -14,6 +14,7 @@ topics:                                # message type
   # --- the GUI publishes these ---
   command: /amr/command                # std_msgs/String: start_task1, start_task2, stop
   estop: /amr/estop                    # std_msgs/Bool: true = motors off, stay off until false
+  track_length: /amr/track_length      # std_msgs/Float32: live target track length (m)
   cmd_vel: /cmd_vel                    # geometry_msgs/Twist: zeros, sent only while the emergency stop is on
 
 # Text your state machine publishes on /amr/state. The GUI ends the run on "finished".

@@ -34,6 +34,9 @@ class DemoLink:
     def command(self, text):
         self.sim.command(text)
 
+    def set_track_length(self, meters):
+        pass
+
     def set_estop(self, on):
         self.sim.set_estop(on)
 

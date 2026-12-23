@@ -267,6 +267,8 @@ class MainWindow(QWidget):
         if self.runs.active is not None:
             return
         self.cfg['track']['length'] = round(max(0.6, min(15.0, float(meters))), 1)
+        if hasattr(self.link, 'set_track_length'):
+            self.link.set_track_length(self.cfg['track']['length'])
         self.track.clear()
         self._refresh_track_length()
         self.track.update()
@@ -301,6 +303,8 @@ class MainWindow(QWidget):
             self.log.open(self.task, len(self.runs.for_task(self.task)) + 1)
         except OSError as e:
             self.notice = f'This run is not being saved: {e.strerror}'
+        if hasattr(self.link, 'set_track_length'):
+            self.link.set_track_length(self.cfg['track']['length'])
         self.link.command(f'start_task{self.task}')
         self._refresh_runs()
 

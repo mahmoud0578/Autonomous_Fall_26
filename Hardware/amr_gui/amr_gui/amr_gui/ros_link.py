@@ -83,7 +83,10 @@ class RosLink:
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.pub_command = self.node.create_publisher(String, t['command'], 10)
         self.pub_estop = self.node.create_publisher(Bool, t['estop'], latched)
+        self.pub_track_length = self.node.create_publisher(
+            Float32, t.get('track_length', '/amr/track_length'), latched)
         self.pub_vel = self.node.create_publisher(Twist, t['cmd_vel'], 10) if t.get('cmd_vel') else None
+        self.pub_track_length.publish(Float32(data=float(cfg['track']['length'])))
         self.node.create_timer(0.05, self._repeat_estop)
 
         self.executor = SingleThreadedExecutor()
@@ -109,6 +112,9 @@ class RosLink:
 
     def command(self, text):
         self.pub_command.publish(String(data=text))
+
+    def set_track_length(self, meters):
+        self.pub_track_length.publish(Float32(data=float(meters)))
 
     def set_estop(self, on):
         with self._estop_lock:

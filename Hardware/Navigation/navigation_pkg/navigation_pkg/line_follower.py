@@ -72,6 +72,7 @@ class LineFollower(Node):
         self.create_subscription(String, '/gui_command', self.start_stop_callback, 10)
         self.create_subscription(String, '/amr/command', self.start_stop_callback, 10)
         self.create_subscription(Bool, '/amr/estop', self.estop_callback, estop_qos)
+        self.create_subscription(Float32, '/amr/track_length', self.track_length_callback, estop_qos)
         self.create_subscription(String, '/active_lane', self.active_lane_callback, 10)
         self.create_subscription(Vector3, '/lane_detection/lane_info', self.lane_callback, 10)
         self.create_subscription(Float32, '/lane/slope_error', self.slope_callback, 10)
@@ -95,6 +96,8 @@ class LineFollower(Node):
         self.target_yaw = None
 
         self.start_x = None
+        self.start_y = None
+        self.start_yaw = 0.0
         self.distance_traveled = 0.0
         self.finished = False
 
@@ -117,6 +120,8 @@ class LineFollower(Node):
         self.start = True
         self.finished = False
         self.start_x = None
+        self.start_y = None
+        self.start_yaw = 0.0
         self.distance_traveled = 0.0
         self.integral = 0.0
         self.prev_error = 0.0
@@ -181,12 +186,25 @@ class LineFollower(Node):
         if self.start and self.target_yaw is None:
             self.target_yaw = self.yaw
 
+    def track_length_callback(self, msg):
+        val = float(msg.data)
+        if math.isfinite(val) and 0.5 <= val <= 50.0:
+            self.track_length = val
+            self.get_logger().info(f'Track length updated from GUI: {self.track_length:.2f} m')
+
     def odom_callback(self, msg):
         x = msg.pose.pose.position.x
+        y = msg.pose.pose.position.y
+        q = msg.pose.pose.orientation
+        odom_yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         if self.start:
             if self.start_x is None:
                 self.start_x = x
-            self.distance_traveled = abs(x - self.start_x)
+                self.start_y = y
+                self.start_yaw = odom_yaw
+            dx = x - self.start_x
+            dy = y - self.start_y
+            self.distance_traveled = max(0.0, dx * math.cos(self.start_yaw) + dy * math.sin(self.start_yaw))
 
     def obstacle_detected_callback(self, msg):
         self.obstacle_detected = msg.data
@@ -245,7 +263,7 @@ class LineFollower(Node):
             if not self.finished:
                 self.finished = True
                 self.get_logger().info(
-                    f'10 m track completed! Distance={self.distance_traveled:.2f} m'
+                    f'Track completed ({self.track_length:.2f} m)! Distance={self.distance_traveled:.2f} m'
                 )
             self.state_pub.publish(String(data='FINISHED'))
             self.pub.publish(Twist())
