@@ -49,6 +49,7 @@ class EKFNode(Node):
         self.declare_parameter('track_width', 0.20)
         self.declare_parameter('sign_left', 1.0)
         self.declare_parameter('sign_right', 1.0)
+        self.declare_parameter('swap_front_encoders', True)  # CH0=physical FR, CH1=physical FL
         self.declare_parameter('publish_rate', 50.0)
         self.declare_parameter('max_dt', 0.1)
         self.declare_parameter('odom_frame', 'odom')
@@ -67,6 +68,7 @@ class EKFNode(Node):
         self.track_width = float(self.get_parameter('track_width').value)
         self.sign_left = float(self.get_parameter('sign_left').value)
         self.sign_right = float(self.get_parameter('sign_right').value)
+        self.swap_front_encoders = bool(self.get_parameter('swap_front_encoders').value)
         self.publish_rate = float(self.get_parameter('publish_rate').value)
         self.max_dt = float(self.get_parameter('max_dt').value)
         self.odom_frame = str(self.get_parameter('odom_frame').value)
@@ -125,9 +127,14 @@ class EKFNode(Node):
 
     def encoder_callback(self, msg: Int16MultiArray):
         if len(msg.data) >= 4:
-            # Average front and rear encoders on each side [FL, FR, BL, BR]
-            self.rl_rpm = 0.5 * (float(msg.data[0]) + float(msg.data[2])) * self.sign_left
-            self.rr_rpm = 0.5 * (float(msg.data[1]) + float(msg.data[3])) * self.sign_right
+            if self.swap_front_encoders:
+                # CH0=physical FR, CH1=physical FL, CH2=physical BL, CH3=physical BR
+                self.rl_rpm = 0.5 * (float(msg.data[1]) + float(msg.data[2])) * self.sign_left
+                self.rr_rpm = 0.5 * (float(msg.data[0]) + float(msg.data[3])) * self.sign_right
+            else:
+                # Average front and rear encoders on each side [FL, FR, BL, BR]
+                self.rl_rpm = 0.5 * (float(msg.data[0]) + float(msg.data[2])) * self.sign_left
+                self.rr_rpm = 0.5 * (float(msg.data[1]) + float(msg.data[3])) * self.sign_right
         elif len(msg.data) >= 2:
             self.rl_rpm = float(msg.data[0]) * self.sign_left
             self.rr_rpm = float(msg.data[1]) * self.sign_right

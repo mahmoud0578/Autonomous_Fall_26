@@ -23,9 +23,10 @@ class DiffDriveControllerNode(Node):
         self.declare_parameter('track_width', 0.20)      # Center-to-center wheel spacing (m)
         self.declare_parameter('use_raw_pwm', True)      # True -> output PWM (-max_pwm..max_pwm)
         self.declare_parameter('four_wheel_drive', True) # Drive all 4 wheels [L, R, L, R]
+        self.declare_parameter('swap_front_wheels', True) # Physical CH0=FR, CH1=FL on chassis wiring
         self.declare_parameter('max_pwm', 240)           # Peak PWM (matches ESP32 PWM_MAX=240)
         self.declare_parameter('min_pwm', 180)           # Minimum active motor PWM (180..240, never stalls/hums)
-        self.declare_parameter('spin_pwm', 240)          # Full symmetric PWM for pure in-place 4WD rotation
+        self.declare_parameter('spin_pwm', 215)          # Crisp symmetric 4WD pure in-place rotation (now all 4 wheels assist!)
         self.declare_parameter('ref_wheel_speed', 0.10)  # Wheel linear speed (m/s) that maps to max_pwm
         self.declare_parameter('rpm_gain', 4.0)
         self.declare_parameter('max_cmd', 240)
@@ -35,6 +36,7 @@ class DiffDriveControllerNode(Node):
         self.track_width = float(self.get_parameter('track_width').value)
         self.use_raw_pwm = bool(self.get_parameter('use_raw_pwm').value)
         self.four_wheel_drive = bool(self.get_parameter('four_wheel_drive').value)
+        self.swap_front_wheels = bool(self.get_parameter('swap_front_wheels').value)
         self.max_pwm = int(self.get_parameter('max_pwm').value)
         self.min_pwm = int(self.get_parameter('min_pwm').value)
         self.spin_pwm = int(self.get_parameter('spin_pwm').value)
@@ -141,7 +143,12 @@ class DiffDriveControllerNode(Node):
 
         out = Int16MultiArray()
         if self.four_wheel_drive:
-            out.data = [cmd_left, cmd_right, cmd_left, cmd_right]
+            if self.swap_front_wheels:
+                # CH0=physical FR, CH1=physical FL, CH2=physical BL, CH3=physical BR
+                # -> Both left wheels (CH1, CH2) get cmd_left; both right wheels (CH0, CH3) get cmd_right!
+                out.data = [cmd_right, cmd_left, cmd_left, cmd_right]
+            else:
+                out.data = [cmd_left, cmd_right, cmd_left, cmd_right]
         else:
             out.data = [0, 0, cmd_left, cmd_right]
         self.wheel_cmds_pub.publish(out)
