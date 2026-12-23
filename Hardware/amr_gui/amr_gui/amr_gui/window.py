@@ -110,12 +110,29 @@ class MainWindow(QWidget):
             b = button(text, lambda n=n: self.select_task(n), checkable=True)
             self.task_group.addButton(b, n)
             head.addWidget(b)
-        head.addSpacing(12)
+        head.addSpacing(8)
+        head.addWidget(label('Track:', 'muted'))
+        self.len_minus = button('−', lambda: self.adjust_track_length(-0.2), height=32)
+        self.len_minus.setFixedWidth(34)
+        self.len_minus.setToolTip('Decrease track length by 0.2 m')
+        head.addWidget(self.len_minus)
+        self.len_label = label('', 'value', Qt.AlignCenter)
+        self.len_label.setMinimumWidth(68)
+        head.addWidget(self.len_label)
+        self.len_plus = button('+', lambda: self.adjust_track_length(0.2), height=32)
+        self.len_plus.setFixedWidth(34)
+        self.len_plus.setToolTip('Increase track length by 0.2 m')
+        head.addWidget(self.len_plus)
+        self.len_preset = button('10 m', self.toggle_track_preset, height=32)
+        self.len_preset.setToolTip('Quick toggle between 2.8 m test track and 10.0 m full track')
+        head.addWidget(self.len_preset)
+        head.addSpacing(10)
         self.state = label('', 'value')
         head.addWidget(self.state, 1)
         self.connection = label()
         head.addWidget(self.connection)
         root.addLayout(head)
+        self._refresh_track_length()
 
         self.track = TrackView(self.cfg)
         root.addWidget(self.track)
@@ -246,6 +263,26 @@ class MainWindow(QWidget):
         self.task_group.button(self.task).setChecked(True)
         self._refresh_runs()
 
+    def set_track_length(self, meters):
+        if self.runs.active is not None:
+            return
+        self.cfg['track']['length'] = round(max(0.6, min(15.0, float(meters))), 1)
+        self.track.clear()
+        self._refresh_track_length()
+        self.track.update()
+
+    def adjust_track_length(self, delta):
+        self.set_track_length(self.cfg['track']['length'] + delta)
+
+    def toggle_track_preset(self):
+        cur = float(self.cfg['track']['length'])
+        self.set_track_length(2.8 if abs(cur - 10.0) < 0.05 else 10.0)
+
+    def _refresh_track_length(self):
+        cur = float(self.cfg['track']['length'])
+        self.len_label.setText(f'{cur:.1f} m')
+        self.len_preset.setText('2.8 m' if abs(cur - 10.0) < 0.05 else '10 m')
+
     def select_view(self, key):
         self.view, self.shown_msg = key, None
 
@@ -331,6 +368,8 @@ class MainWindow(QWidget):
         self.estop_btn.setText('ROBOT STOPPED' if self.estopped else 'EMERGENCY STOP (Space)')
         self.release_btn.setEnabled(self.estopped)
         for b in self.task_group.buttons():
+            b.setEnabled(not active)
+        for b in (self.len_minus, self.len_plus, self.len_preset):
             b.setEnabled(not active)
         can_fix = active or (bool(done) and done[-1] is self.runs.runs[-1])
         self.minus.setEnabled(can_fix)

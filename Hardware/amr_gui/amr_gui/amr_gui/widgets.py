@@ -68,11 +68,14 @@ class TrackView(QWidget):
             p.drawLine(P(0, (i - 0.5) * lw), P(L, (i - 0.5) * lw))
         # scale and labels
         p.setFont(font(12))
-        for m in range(0, int(L) + 1, 2):
+        step = 0.5 if L <= 4.0 else (1.0 if L <= 7.0 else 2.0)
+        m = 0.0
+        while m <= L + 1e-6:
             pt = P(m, -lw / 2)
             p.setPen(QPen(QColor(MUTED), 1))
             p.drawLine(QPointF(pt.x(), pt.y() + 5), QPointF(pt.x(), pt.y() + 10))
-            p.drawText(QRectF(pt.x() - 30, pt.y() + 10, 60, 16), Qt.AlignCenter, f'{m} m')
+            p.drawText(QRectF(pt.x() - 30, pt.y() + 10, 60, 16), Qt.AlignCenter, f'{m:g} m')
+            m = round(m + step, 3)
         p.setPen(QColor(INK))
         for i in range(lanes):
             name = 'Lane' if lanes == 1 else ('Right lane', 'Left lane')[i]
@@ -85,6 +88,8 @@ class TrackView(QWidget):
         # obstacles: dashed = where the rules put them, solid = what the robot saw
         if lanes == 2:
             for o in self.track['obstacles']:
+                if o['x'] > L:
+                    continue
                 oy = lw if o['lane'] == 'left' else 0
                 c = P(o['x'], oy)
                 p.setPen(QPen(QColor(BOX).darker(140), 1.5, Qt.DashLine))

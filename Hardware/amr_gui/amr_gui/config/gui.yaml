@@ -28,8 +28,8 @@ robot:
   front_offset: 0.15   # m, from the odometry origin to the distance sensor
   scan_half_angle: 15  # degrees each side of straight ahead (only for LaserScan)
 
-track:                 # from the project description
-  length: 10.0         # m
+track:                 # from the project description (adjustable live in the GUI)
+  length: 2.8          # m (click "10 m" in the GUI for the full competition track)
   lane_width: 0.40     # m
   obstacles:           # drawn as dashed outlines for reference; never sent to the robot
     - {lane: right, x: 4.0}
