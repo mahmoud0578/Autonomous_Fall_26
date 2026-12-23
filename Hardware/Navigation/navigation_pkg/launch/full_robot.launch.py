@@ -67,11 +67,10 @@ def generate_launch_description():
             }],
             output='screen',
         ),
-        # Task 2 obstacle detection & lane-switching stack
+        # Obstacle detection (always active so GUI distance health works in both Task 1 & 2)
         Node(
             package='my_auto_sensors',
             executable='obstacle_detect.py',
-            condition=is_task2,
             parameters=[{
                 'threshold_mm': 450,
                 'debounce_hits': 2,
@@ -125,7 +124,7 @@ def generate_launch_description():
         DeclareLaunchArgument('task', default_value='2'),
         DeclareLaunchArgument('auto_start', default_value='false'),
         DeclareLaunchArgument('use_ekf', default_value='true'),
-        DeclareLaunchArgument('use_ir_sensors', default_value='true'),
+        DeclareLaunchArgument('use_ir_sensors', default_value='false'),
         DeclareLaunchArgument('enable_auto_stop', default_value='false'),
         DeclareLaunchArgument('camera_source', default_value='auto'),
         DeclareLaunchArgument('use_serial_bridge', default_value='true'),

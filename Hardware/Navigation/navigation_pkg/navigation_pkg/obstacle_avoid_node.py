@@ -13,6 +13,7 @@ Complies with Sections 4.2, 7.2, & 8:
 import math
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Pose2D
 from std_msgs.msg import Bool, String
@@ -44,10 +45,15 @@ class MotionSequence(Node):
         self.pass_dist = float(self.get_parameter('pass_dist').value)
         self.cooldown_sec = float(self.get_parameter('cooldown_sec').value)
 
+        estop_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Odometry, '/odom', self.odom_callback, 10)
         self.create_subscription(Bool, '/obstacle_detected', self.obs_callback, 10)
         self.create_subscription(Bool, '/goal_reached', self.status_callback, 10)
         self.create_subscription(String, '/gui_command', self.start_stop_callback, 10)
+        self.create_subscription(String, '/amr/command', self.start_stop_callback, 10)
+        self.create_subscription(Bool, '/amr/estop', self.estop_callback, estop_qos)
+
+        self.estop = False
 
         self.target_pub = self.create_publisher(Pose2D, '/target_pose', 10)
         self.obs_avoid_pub = self.create_publisher(Bool, '/obstacle_avoidance', 10)
@@ -71,25 +77,37 @@ class MotionSequence(Node):
             f'turn={math.degrees(self.turn_angle):.1f} deg, auto_start={self.start})'
         )
 
+    def _disarm(self):
+        self.start = False
+        self.state = 0
+        self.right_lane = True
+        self.pid_goal_reached = True
+        self.cooldown_until = None
+        self.obs_avoid_pub.publish(Bool(data=False))
+
+    def estop_callback(self, msg):
+        self.estop = bool(msg.data)
+        if self.estop:
+            self._disarm()
+            self.get_logger().warn('Obstacle avoidance halted by EMERGENCY STOP.')
+
     def start_stop_callback(self, msg):
         command = msg.data.strip().lower()
-        if command == 'auto':
+        if command in ('auto', 'start_task2'):
+            if self.estop:
+                self.get_logger().warn(f'Ignoring "{command}" while EMERGENCY STOP is active.')
+                return
             self.get_logger().info('Obstacle avoidance armed (starting in RIGHT lane).')
             self.start = True
             self.state = 0
             self.right_lane = True
             self.pid_goal_reached = True
             self.cooldown_until = None
-        elif command == 'stop':
-            self.get_logger().info('Stopping and resetting obstacle avoidance.')
-            self.start = False
-            self.state = 0
-            self.right_lane = True
-            self.pid_goal_reached = True
-            self.cooldown_until = None
-            self.obs_avoid_pub.publish(Bool(data=False))
+        elif command in ('stop', 'start_task1'):
+            self.get_logger().info(f'Obstacle avoidance disarmed ({command}).')
+            self._disarm()
         else:
-            self.get_logger().warn(f'Unknown /gui_command: {msg.data}')
+            self.get_logger().warn(f'Unknown command: {msg.data}')
 
     def odom_callback(self, msg):
         self.pose = msg.pose.pose
@@ -116,7 +134,7 @@ class MotionSequence(Node):
         lane_name = 'RIGHT' if self.right_lane else 'LEFT'
         self.lane_pub.publish(String(data=lane_name))
 
-        if self.pose is None or not self.start:
+        if self.pose is None or not self.start or self.estop:
             self.obs_avoid_pub.publish(Bool(data=False))
             return
 

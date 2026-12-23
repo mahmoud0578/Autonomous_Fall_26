@@ -15,8 +15,8 @@ import serial
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Int16MultiArray
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Bool, Int16MultiArray
 
 
 class EspSerialBridgeNode(Node):
@@ -25,15 +25,22 @@ class EspSerialBridgeNode(Node):
 
         self.declare_parameter('port', 'auto')
         self.declare_parameter('baud', 115200)
+        self.declare_parameter('command_mode', 'pwm')  # 'pwm' -> 'P fl fr bl br', 'rpm' -> 'W fl fr bl br'
 
         self.port_param = str(self.get_parameter('port').value)
         self.baud = int(self.get_parameter('baud').value)
+        self.command_mode = str(self.get_parameter('command_mode').value).strip().lower()
 
         qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
+        estop_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
+        self.estop = False
         self.enc_pub = self.create_publisher(Int16MultiArray, '/encoder_feedback', qos)
         self.cmd_sub = self.create_subscription(
             Int16MultiArray, '/wheel_cmds', self.wheel_cmds_cb, qos
+        )
+        self.estop_sub = self.create_subscription(
+            Bool, '/amr/estop', self.estop_cb, estop_qos
         )
 
         self.ser = None
@@ -44,7 +51,7 @@ class EspSerialBridgeNode(Node):
         self.io_thread = threading.Thread(target=self._serial_loop, daemon=True)
         self.io_thread.start()
         self.get_logger().info(
-            f'ESP32-S3 serial bridge started (port={self.port_param}, baud={self.baud})'
+            f'ESP32-S3 serial bridge started (port={self.port_param}, baud={self.baud}, mode={self.command_mode})'
         )
 
     def _find_port(self):
@@ -67,10 +74,31 @@ class EspSerialBridgeNode(Node):
                 self.ser = None
                 self.active_port = None
 
+    def estop_cb(self, msg: Bool):
+        self.estop = bool(msg.data)
+        if self.estop:
+            with self.ser_lock:
+                if self.ser is not None:
+                    try:
+                        self.ser.write(b'S\n')
+                    except Exception:
+                        pass
+            self.get_logger().warn('EMERGENCY STOP engaged — sent S to ESP32-S3.')
+        else:
+            self.get_logger().info('Emergency stop released on ESP32-S3 bridge.')
+
     def wheel_cmds_cb(self, msg: Int16MultiArray):
         if len(msg.data) < 4:
             return
-        line = f'W {int(msg.data[0])} {int(msg.data[1])} {int(msg.data[2])} {int(msg.data[3])}\n'
+        if self.estop:
+            line = 'S\n'
+        else:
+            d0, d1, d2, d3 = int(msg.data[0]), int(msg.data[1]), int(msg.data[2]), int(msg.data[3])
+            if d0 == 0 and d1 == 0 and d2 == 0 and d3 == 0:
+                line = 'S\n'
+            else:
+                prefix = 'P' if self.command_mode == 'pwm' else 'W'
+                line = f'{prefix} {d0} {d1} {d2} {d3}\n'
         with self.ser_lock:
             if self.ser is not None:
                 try:
