@@ -33,7 +33,7 @@ class ObstacleDetectorNode(Node):
 
         self.declare_parameter('offset_mm', 0)
         self.declare_parameter('min_valid_mm', 40)        # Reject <4 cm housing/wire glare
-        self.declare_parameter('threshold_mm', 240)       # 24 cm trigger distance
+        self.declare_parameter('threshold_mm', 300)       # 30 cm trigger distance (gives turning room before box enters camera)
         self.declare_parameter('debounce_hits', 2)        # Consecutive hits needed to trigger
         self.declare_parameter('min_sensors_hit', 2)      # Require 2+ ToF sensors below threshold (rejects single-sensor floor glare)
         self.declare_parameter('enabled_sensors', ['left', 'center', 'right'])

@@ -15,8 +15,8 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from nav_msgs.msg import Odometry
-from geometry_msgs.msg import Pose2D
-from std_msgs.msg import Bool, String
+from geometry_msgs.msg import Pose2D, Twist
+from std_msgs.msg import Bool, Float32, String
 
 
 def get_yaw(q):
@@ -36,18 +36,26 @@ class MotionSequence(Node):
         self.declare_parameter('auto_start', False)
         self.declare_parameter('lane_shift_dist', 0.40)  # Exact 40 cm center-to-center lane spacing
         self.declare_parameter('turn_angle_deg', 45.0)   # Diagonal switch avoids tape clipping in 40 cm lane
+        self.declare_parameter('stop_pause_sec', 0.30)   # Dead-stop before backing up / pivoting
+        self.declare_parameter('backup_dist', 0.12)      # Straight reverse (m) to give front clearance to turn
+        self.declare_parameter('backup_speed', 0.09)     # Reverse cmd speed (m/s)
         self.declare_parameter('pass_dist', 0.0)         # Hand back to camera lane-follower immediately once straight
-        self.declare_parameter('cooldown_sec', 2.5)      # Prevent double-triggering on same obstacle
+        self.declare_parameter('cooldown_sec', 2.2)      # Prevent double-triggering on same obstacle
 
         self.start = bool(self.get_parameter('auto_start').value)
         self.lane_shift_dist = float(self.get_parameter('lane_shift_dist').value)
         self.turn_angle = math.radians(float(self.get_parameter('turn_angle_deg').value))
+        self.stop_pause_sec = float(self.get_parameter('stop_pause_sec').value)
+        self.backup_dist = float(self.get_parameter('backup_dist').value)
+        self.backup_speed = float(self.get_parameter('backup_speed').value)
         self.pass_dist = float(self.get_parameter('pass_dist').value)
         self.cooldown_sec = float(self.get_parameter('cooldown_sec').value)
 
         estop_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Odometry, '/odom', self.odom_callback, 10)
         self.create_subscription(Bool, '/obstacle_detected', self.obs_callback, 10)
+        self.create_subscription(Float32, '/obstacle_distance', self.obs_dist_callback, 10)
+        self.create_subscription(Float32, '/lane/offset', self.lane_offset_callback, 10)
         self.create_subscription(Bool, '/goal_reached', self.status_callback, 10)
         self.create_subscription(String, '/gui_command', self.start_stop_callback, 10)
         self.create_subscription(String, '/amr/command', self.start_stop_callback, 10)
@@ -56,25 +64,33 @@ class MotionSequence(Node):
         self.estop = False
 
         self.target_pub = self.create_publisher(Pose2D, '/target_pose', 10)
+        self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.obs_avoid_pub = self.create_publisher(Bool, '/obstacle_avoidance', 10)
         self.lane_pub = self.create_publisher(String, '/active_lane', 10)
 
         self.pose = None
         self.yaw = 0.0
+        self.clean_road_yaw = None
         self.road_yaw = 0.0
         self.turn_yaw = 0.0
+        self.lane_offset = 0.0
+        self.obstacle_dist = math.inf
 
         self.obstacle_detected = False
         self.pid_goal_reached = True
         self.cooldown_until = None
+        self.stop_until = None
+        self.backup_start_x = 0.0
+        self.backup_start_y = 0.0
+        self.backup_deadline = None
 
         self.state = 0
         self.right_lane = True  # Task 2 always starts in the RIGHT lane
 
-        self.timer = self.create_timer(0.1, self.sequence_loop)
+        self.timer = self.create_timer(0.05, self.sequence_loop)  # 20 Hz for crisp stop & backup
         self.get_logger().info(
             f'Task 2 Obstacle Avoidance started (lane_shift={self.lane_shift_dist:.2f} m, '
-            f'turn={math.degrees(self.turn_angle):.1f} deg, auto_start={self.start})'
+            f'turn={math.degrees(self.turn_angle):.1f} deg, backup={self.backup_dist:.2f} m, auto_start={self.start})'
         )
 
     def _disarm(self):
@@ -83,12 +99,15 @@ class MotionSequence(Node):
         self.right_lane = True
         self.pid_goal_reached = True
         self.cooldown_until = None
+        self.stop_until = None
+        self.clean_road_yaw = None
         self.obs_avoid_pub.publish(Bool(data=False))
 
     def estop_callback(self, msg):
         self.estop = bool(msg.data)
         if self.estop:
             self._disarm()
+            self.cmd_pub.publish(Twist())
             self.get_logger().warn('Obstacle avoidance halted by EMERGENCY STOP.')
 
     def start_stop_callback(self, msg):
@@ -103,6 +122,8 @@ class MotionSequence(Node):
             self.right_lane = True
             self.pid_goal_reached = True
             self.cooldown_until = None
+            self.stop_until = None
+            self.clean_road_yaw = self.yaw if self.pose is not None else None
         elif command in ('stop', 'start_task1'):
             self.get_logger().info(f'Obstacle avoidance disarmed ({command}).')
             self._disarm()
@@ -115,6 +136,13 @@ class MotionSequence(Node):
 
     def obs_callback(self, msg):
         self.obstacle_detected = msg.data
+
+    def obs_dist_callback(self, msg):
+        self.obstacle_dist = float(msg.data) if math.isfinite(msg.data) else math.inf
+
+    def lane_offset_callback(self, msg):
+        if math.isfinite(msg.data):
+            self.lane_offset = float(msg.data)
 
     def status_callback(self, msg):
         self.pid_goal_reached = msg.data
@@ -144,18 +172,67 @@ class MotionSequence(Node):
 
         # 0 -> Wait for sensor-triggered obstacle (respecting post-switch cooldown)
         if self.state == 0:
+            # Track clean straight road heading while centered and clear of obstacle
+            if self.clean_road_yaw is None:
+                self.clean_road_yaw = self.yaw
+            elif abs(self.lane_offset) < 0.04 and self.obstacle_dist > 0.35:
+                diff = normalize_angle(self.yaw - self.clean_road_yaw)
+                self.clean_road_yaw = normalize_angle(self.clean_road_yaw + 0.04 * diff)
+
             if self.cooldown_until is not None and now < self.cooldown_until:
                 return
             if self.obstacle_detected:
-                self.road_yaw = self.yaw
+                self.road_yaw = self.clean_road_yaw if self.clean_road_yaw is not None else self.yaw
                 direction = 1.0 if self.right_lane else -1.0  # +1: RIGHT->LEFT, -1: LEFT->RIGHT
                 self.turn_yaw = normalize_angle(self.road_yaw + direction * self.turn_angle)
-                self.state = 1
+                self.stop_until = now + rclpy.duration.Duration(seconds=self.stop_pause_sec)
+                self.state = 10
                 self.obs_avoid_pub.publish(Bool(data=True))
+                self.cmd_pub.publish(Twist())
                 target_lane = 'LEFT' if self.right_lane else 'RIGHT'
                 self.get_logger().warn(
-                    f'Obstacle detected! Switching {lane_name} -> {target_lane} lane.'
+                    f'Obstacle detected! Dead-stop & switching {lane_name} -> {target_lane} '
+                    f'(clean road_yaw={math.degrees(self.road_yaw):.1f} deg).'
                 )
+
+        # 10 -> Full dead-stop before backing up / turning
+        elif self.state == 10:
+            self.cmd_pub.publish(Twist())
+            if now >= self.stop_until:
+                if self.backup_dist > 0.01:
+                    self.backup_start_x = self.pose.position.x
+                    self.backup_start_y = self.pose.position.y
+                    self.backup_deadline = now + rclpy.duration.Duration(seconds=1.5)
+                    self.state = 11
+                    self.get_logger().info(f'Backing up {self.backup_dist:.2f} m for turn clearance...')
+                else:
+                    self.pid_goal_reached = True
+                    self.state = 1
+
+        # 11 -> Straight reverse backup (gives front turning clearance in front of obstacle)
+        elif self.state == 11:
+            backed = math.hypot(
+                self.pose.position.x - self.backup_start_x,
+                self.pose.position.y - self.backup_start_y,
+            )
+            if backed >= self.backup_dist or now >= self.backup_deadline:
+                self.cmd_pub.publish(Twist())
+                self.stop_until = now + rclpy.duration.Duration(seconds=0.15)
+                self.state = 12
+                self.get_logger().info(f'Backup complete ({backed:.2f} m); pivoting into adjacent lane.')
+            else:
+                cmd = Twist()
+                cmd.linear.x = -self.backup_speed
+                yaw_err = normalize_angle(self.road_yaw - self.yaw)
+                cmd.angular.z = max(-0.4, min(0.4, 1.2 * yaw_err))
+                self.cmd_pub.publish(cmd)
+
+        # 12 -> Brief settle after backup before starting 45 deg turn
+        elif self.state == 12:
+            self.cmd_pub.publish(Twist())
+            if now >= self.stop_until:
+                self.pid_goal_reached = True
+                self.state = 1
 
         # 1 -> Turn out toward adjacent lane
         elif self.state == 1 and self.pid_goal_reached:
