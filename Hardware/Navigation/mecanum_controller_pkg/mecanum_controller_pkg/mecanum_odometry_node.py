@@ -21,7 +21,7 @@ class DiffDriveOdometryNode(Node):
     def __init__(self):
         super().__init__('mecanum_odometry_node')
 
-        self.declare_parameter('wheel_radius', 0.04)
+        self.declare_parameter('wheel_radius', 0.025)   # 50 mm wheel diameter -> 0.025 m radius
         self.declare_parameter('track_width', 0.20)
         self.declare_parameter('sign_left', 1.0)
         self.declare_parameter('sign_right', 1.0)
@@ -72,8 +72,8 @@ class DiffDriveOdometryNode(Node):
 
     def encoder_callback(self, msg):
         if len(msg.data) >= 4:
-            self.rl_rpm = float(msg.data[2]) * self.sign_left
-            self.rr_rpm = float(msg.data[3]) * self.sign_right
+            self.rl_rpm = 0.5 * (float(msg.data[0]) + float(msg.data[2])) * self.sign_left
+            self.rr_rpm = 0.5 * (float(msg.data[1]) + float(msg.data[3])) * self.sign_right
         elif len(msg.data) >= 2:
             self.rl_rpm = float(msg.data[0]) * self.sign_left
             self.rr_rpm = float(msg.data[1]) * self.sign_right
