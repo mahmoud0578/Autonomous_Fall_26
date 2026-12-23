@@ -32,15 +32,15 @@ class LineFollower(Node):
         self.declare_parameter('enable_avoidance', True)
         self.declare_parameter('enable_auto_stop', False)
         self.declare_parameter('track_length_m', 10.0)
-        self.declare_parameter('cruise_speed', 0.10)     # Maps to max_pwm (230) in PWM mode
-        self.declare_parameter('min_speed', 0.06)
-        self.declare_parameter('blind_speed', 0.08)
-        self.declare_parameter('kp_lane', 0.55)
-        self.declare_parameter('ki_lane', 0.02)
-        self.declare_parameter('kd_lane', 0.10)
-        self.declare_parameter('kp_yaw', 0.30)
-        self.declare_parameter('kp_yaw_hold', 0.65)
-        self.declare_parameter('max_w', 0.80)
+        self.declare_parameter('cruise_speed', 0.12)     # Full PWM 240 straight cruise
+        self.declare_parameter('min_speed', 0.09)
+        self.declare_parameter('blind_speed', 0.10)
+        self.declare_parameter('kp_lane', 1.80)          # Snappy 4WD lane centering
+        self.declare_parameter('ki_lane', 0.05)
+        self.declare_parameter('kd_lane', 0.25)
+        self.declare_parameter('kp_yaw', 0.08)           # Light IMU damping so it doesn't fight centering turns
+        self.declare_parameter('kp_yaw_hold', 0.80)
+        self.declare_parameter('max_w', 1.80)
         self.declare_parameter('max_blind_time', 2.0)
 
         self.start = bool(self.get_parameter('auto_start').value)
@@ -256,7 +256,7 @@ class LineFollower(Node):
                 yaw_err = normalize_angle(self.target_yaw - self.yaw)
                 wz += self.kp_yaw * yaw_err
 
-            speed_scale = max(0.0, 1.0 - 0.7 * abs(err))
+            speed_scale = max(0.0, 1.0 - 0.35 * abs(err))
             cmd.linear.x = self.min_speed + (self.cruise_speed - self.min_speed) * speed_scale
             cmd.angular.z = self.clamp_w(wz)
 

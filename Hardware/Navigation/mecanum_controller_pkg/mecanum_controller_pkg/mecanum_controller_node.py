@@ -23,11 +23,11 @@ class DiffDriveControllerNode(Node):
         self.declare_parameter('track_width', 0.20)      # Center-to-center wheel spacing (m)
         self.declare_parameter('use_raw_pwm', True)      # True -> output PWM (-max_pwm..max_pwm)
         self.declare_parameter('four_wheel_drive', True) # Drive all 4 wheels [L, R, L, R]
-        self.declare_parameter('max_pwm', 230)           # Peak PWM (0..240)
-        self.declare_parameter('min_pwm', 185)           # Minimum PWM when moving to overcome friction
+        self.declare_parameter('max_pwm', 240)           # Peak PWM (matches ESP32 PWM_MAX=240)
+        self.declare_parameter('min_pwm', 210)           # Minimum PWM for in-place spin / reverse kick
         self.declare_parameter('ref_wheel_speed', 0.10)  # Wheel linear speed (m/s) that maps to max_pwm
         self.declare_parameter('rpm_gain', 4.0)
-        self.declare_parameter('max_cmd', 230)
+        self.declare_parameter('max_cmd', 240)
         self.declare_parameter('watchdog_sec', 0.5)
 
         self.wheel_radius = float(self.get_parameter('wheel_radius').value)
@@ -95,12 +95,20 @@ class DiffDriveControllerNode(Node):
     def rad_s_to_rpm(self, w):
         return w * 60.0 / (2.0 * math.pi)
 
-    def speed_to_pwm(self, v_mps):
+    def speed_to_pwm(self, v_mps, in_place_spin=False):
         if abs(v_mps) < 0.003:
             return 0
         norm = min(1.0, abs(v_mps) / max(0.01, self.ref_wheel_speed))
-        mag = self.min_pwm + (self.max_pwm - self.min_pwm) * norm
-        return self.clamp(math.copysign(mag, v_mps))
+        if in_place_spin:
+            # Pure rotation needs high torque on 4WD rubber tires
+            mag = self.min_pwm + (self.max_pwm - self.min_pwm) * norm
+            return self.clamp(math.copysign(mag, v_mps))
+        if v_mps < 0.0:
+            # Sharp lane correction reversing the inner wheel: kick past deadband
+            mag = max(180.0, norm * self.max_pwm)
+            return self.clamp(-mag)
+        # Forward driving: full proportional 0..max_pwm so inner wheel can drop cleanly to turn fast
+        return self.clamp(norm * self.max_pwm)
 
     def publish_wheel_cmds(self):
         now = self.get_clock().now()
@@ -120,8 +128,9 @@ class DiffDriveControllerNode(Node):
         v_right = vx + half_track * wz
 
         if self.use_raw_pwm:
-            cmd_left = self.speed_to_pwm(v_left)
-            cmd_right = self.speed_to_pwm(v_right)
+            in_place = abs(vx) < 0.01 and abs(wz) >= 0.05
+            cmd_left = self.speed_to_pwm(v_left, in_place_spin=in_place)
+            cmd_right = self.speed_to_pwm(v_right, in_place_spin=in_place)
         else:
             w_left = v_left / r
             w_right = v_right / r

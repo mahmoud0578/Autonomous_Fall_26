@@ -41,7 +41,7 @@ rules:
   touches_per_mark: 3  # 3 tape touches = 1 mark
 
 gui:
-  obstacle_distance: 1.0    # m, a reading closer than this is drawn as a detected obstacle
+  obstacle_distance: 0.35   # m, a reading closer than this is drawn as a detected obstacle
   finish_from_odom: true    # also end the run when odometry reaches the track length
   stale_seconds: 1.0        # a topic silent for this long is shown as lost
   log_dir: ~/amr_runs
