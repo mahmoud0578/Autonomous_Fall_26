@@ -35,12 +35,12 @@ class LineFollower(Node):
         self.declare_parameter('cruise_speed', 0.12)     # Full PWM 240 straight cruise
         self.declare_parameter('min_speed', 0.09)
         self.declare_parameter('blind_speed', 0.10)
-        self.declare_parameter('kp_lane', 1.80)          # Snappy 4WD lane centering
+        self.declare_parameter('kp_lane', 3.50)          # Fast 4WD snap-to-center (drops/reverses inner wheel)
         self.declare_parameter('ki_lane', 0.05)
-        self.declare_parameter('kd_lane', 0.25)
-        self.declare_parameter('kp_yaw', 0.08)           # Light IMU damping so it doesn't fight centering turns
+        self.declare_parameter('kd_lane', 0.35)          # Damps overshoot after fast alignment
+        self.declare_parameter('kp_yaw', 0.00)           # Don't fight camera alignment; IMU holds during dropouts
         self.declare_parameter('kp_yaw_hold', 0.80)
-        self.declare_parameter('max_w', 1.80)
+        self.declare_parameter('max_w', 2.60)
         self.declare_parameter('max_blind_time', 2.0)
 
         self.start = bool(self.get_parameter('auto_start').value)
