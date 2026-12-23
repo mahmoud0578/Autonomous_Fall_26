@@ -23,6 +23,7 @@ def generate_launch_description():
     use_ekf = LaunchConfiguration('use_ekf')
     use_ir_sensors = LaunchConfiguration('use_ir_sensors')
     enable_auto_stop = LaunchConfiguration('enable_auto_stop')
+    track_length_m = LaunchConfiguration('track_length_m')
     camera_source = LaunchConfiguration('camera_source')
     use_serial_bridge = LaunchConfiguration('use_serial_bridge')
 
@@ -64,6 +65,7 @@ def generate_launch_description():
                 'auto_start': auto_start,
                 'enable_avoidance': PythonExpression(["'", task, "' == '2'"]),
                 'enable_auto_stop': enable_auto_stop,
+                'track_length_m': track_length_m,
             }],
             output='screen',
         ),
@@ -126,6 +128,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_ekf', default_value='true'),
         DeclareLaunchArgument('use_ir_sensors', default_value='false'),
         DeclareLaunchArgument('enable_auto_stop', default_value='false'),
+        DeclareLaunchArgument('track_length_m', default_value='2.8'),
         DeclareLaunchArgument('camera_source', default_value='auto'),
         DeclareLaunchArgument('use_serial_bridge', default_value='true'),
         *base_nodes,
