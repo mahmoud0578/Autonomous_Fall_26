@@ -74,8 +74,9 @@ def generate_launch_description():
             package='my_auto_sensors',
             executable='obstacle_detect.py',
             parameters=[{
-                'threshold_mm': 140,
-                'debounce_hits': 3,
+                'threshold_mm': 240,
+                'debounce_hits': 2,
+                'min_sensors_hit': 2,
                 'xshut_pins': [27, 22, 23],
                 'tof_addresses': [0x30, 0x31, 0x32],
                 'tof_names': ['left', 'center', 'right'],

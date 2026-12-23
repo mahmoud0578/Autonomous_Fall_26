@@ -19,7 +19,7 @@ class DiffDriveControllerNode(Node):
     def __init__(self):
         super().__init__('mecanum_controller_node')
 
-        self.declare_parameter('wheel_radius', 0.025)    # 50 mm wheel diameter -> 0.025 m radius
+        self.declare_parameter('wheel_radius', 0.0496)   # Calibrated effective wheel radius (m)
         self.declare_parameter('track_width', 0.20)      # Center-to-center wheel spacing (m)
         self.declare_parameter('use_raw_pwm', True)      # True -> output PWM (-max_pwm..max_pwm)
         self.declare_parameter('four_wheel_drive', True) # Drive all 4 wheels [L, R, L, R]

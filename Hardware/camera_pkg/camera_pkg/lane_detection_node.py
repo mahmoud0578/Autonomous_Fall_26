@@ -3,9 +3,9 @@
 MCT443s Camera-Based Black Electrical Tape Lane Detection Node.
 
 Complies with Section 4.2: lane detection is 100% camera-based (no IR line-following).
-Supports both Task 1 (single 40 cm lane) and Task 2 (two adjacent 40 cm lanes) by
-selecting the nearest left/right tape contours relative to image center and validating
-expected perspective lane width.
+Uses local adaptive dark-line thresholding + fisheye corner masking + elongation
+filtering so black electrical tape is detected reliably under varied hallway lighting
+while rejecting dark lens vignette corners and background wall shadows.
 """
 
 import os
@@ -24,33 +24,44 @@ class LaneDetectionNode(Node):
     def __init__(self):
         super().__init__('lane_detection_node')
 
-        self.declare_parameter('crop_ratio', 0.60)
-        self.declare_parameter('black_s_max', 100)       # Max saturation for black electrical tape
-        self.declare_parameter('black_v_max', 65)        # Max brightness for black tape (tune on track)
+        self.declare_parameter('roi_top_ratio', 0.54)    # Exclude horizon/wall shadows above floor
+        self.declare_parameter('roi_bottom_ratio', 0.88) # Exclude bottom fisheye vignette edge
+        self.declare_parameter('black_s_max', 110)       # Max saturation for black electrical tape
+        self.declare_parameter('black_v_max', 110)       # Max brightness for black tape under glare
+        self.declare_parameter('adaptive_block', 51)     # Local neighborhood width (odd px)
+        self.declare_parameter('adaptive_c', 14)         # Darkness margin below local floor mean
         self.declare_parameter('min_pixels', 150)
-        self.declare_parameter('width_at_bottom', 280)   # 40 cm lane width in px at bottom of ROI
-        self.declare_parameter('width_at_top', 120)      # 40 cm lane width in px at top of ROI
+        self.declare_parameter('min_length_px', 35.0)    # Tape contour minimum length
+        self.declare_parameter('min_aspect', 2.2)        # Tape contour elongation ratio
+        self.declare_parameter('width_at_bottom', 660)   # 40 cm lane width in px at bottom of ROI
+        self.declare_parameter('width_at_top', 240)      # 40 cm lane width in px at top of ROI
         self.declare_parameter('lane_width_m', 0.40)     # Physical lane width (m) for /lane/offset
         self.declare_parameter('save_debug', False)      # Keep False during timed runs
         self.declare_parameter(
             'save_folder', '/home/autonomus/autonomous_ws/live_debug'
         )
 
-        self.crop_ratio = float(self.get_parameter('crop_ratio').value)
+        self.roi_top_ratio = float(self.get_parameter('roi_top_ratio').value)
+        self.roi_bottom_ratio = float(self.get_parameter('roi_bottom_ratio').value)
+        self.black_s_max = int(self.get_parameter('black_s_max').value)
+        self.black_v_max = int(self.get_parameter('black_v_max').value)
+        block = int(self.get_parameter('adaptive_block').value)
+        self.adaptive_block = block if block % 2 == 1 else block + 1
+        self.adaptive_c = int(self.get_parameter('adaptive_c').value)
         self.min_pixels = int(self.get_parameter('min_pixels').value)
+        self.min_length_px = float(self.get_parameter('min_length_px').value)
+        self.min_aspect = float(self.get_parameter('min_aspect').value)
         self.width_at_bottom = int(self.get_parameter('width_at_bottom').value)
         self.width_at_top = int(self.get_parameter('width_at_top').value)
         self.lane_width_m = float(self.get_parameter('lane_width_m').value)
         self.save_debug = bool(self.get_parameter('save_debug').value)
         self.save_folder = str(self.get_parameter('save_folder').value)
 
-        s_max = int(self.get_parameter('black_s_max').value)
-        v_max = int(self.get_parameter('black_v_max').value)
-        self.lower_black = np.array([0, 0, 0])
-        self.upper_black = np.array([180, s_max, v_max])
-
         self.bridge = CvBridge()
         self.save_counter = 0
+        self._zone_shape = None
+        self._valid_zone = None
+        self._zone_poly = None
         if self.save_debug:
             os.makedirs(self.save_folder, exist_ok=True)
 
@@ -67,7 +78,24 @@ class LaneDetectionNode(Node):
             Image, '/lane_detection/debug_image', 10
         )
 
-        self.get_logger().info('Black-Tape Lane Detection Node Started (camera-only)')
+        self.get_logger().info('Adaptive Black-Tape Lane Detection Node Started (camera-only)')
+
+    def _get_valid_zone(self, rh: int, rw: int):
+        if self._zone_shape != (rh, rw):
+            poly = np.array([
+                [int(rw * 0.05), 0],
+                [int(rw * 0.95), 0],
+                [int(rw * 0.93), int(rh * 0.65)],
+                [int(rw * 0.78), rh - 1],
+                [int(rw * 0.22), rh - 1],
+                [int(rw * 0.07), int(rh * 0.65)],
+            ], dtype=np.int32)
+            zone = np.zeros((rh, rw), dtype=np.uint8)
+            cv2.fillPoly(zone, [poly], 255)
+            self._zone_shape = (rh, rw)
+            self._valid_zone = zone
+            self._zone_poly = poly
+        return self._valid_zone, self._zone_poly
 
     def estimate_lane_width_px(self, y_in_roi, roi_height):
         """Expected 40 cm lane width in pixels at row y_in_roi (y=0 top, y=roi_height bottom)."""
@@ -78,45 +106,66 @@ class LaneDetectionNode(Node):
         frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
         height, width, _ = frame.shape
 
-        roi_start_y = max(0, int(height * (1.0 - self.crop_ratio)) - 20)
-        roi = frame[roi_start_y:height, :].copy()
+        roi_y0 = max(0, int(height * self.roi_top_ratio))
+        roi_y1 = min(height, max(roi_y0 + 20, int(height * self.roi_bottom_ratio)))
+        roi = frame[roi_y0:roi_y1, :].copy()
+        rh, rw = roi.shape[:2]
 
-        # Black electrical tape HSV mask
+        valid_zone, zone_poly = self._get_valid_zone(rh, rw)
+
         blurred = cv2.GaussianBlur(roi, (5, 5), 0)
         hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(hsv, self.lower_black, self.upper_black)
+        val = hsv[:, :, 2]
+        sat = hsv[:, :, 1]
 
-        # Morphology: connect broken tape segments, remove tiny noise
-        kernel = np.ones((5, 5), np.uint8)
-        mask = cv2.dilate(mask, kernel, iterations=2)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=1)
+        # Local adaptive dark-line segmentation + low-saturation/darkness gate + fisheye mask
+        adapt = cv2.adaptiveThreshold(
+            val, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV,
+            self.adaptive_block, self.adaptive_c
+        )
+        mask = cv2.bitwise_and(adapt, (val < self.black_v_max).astype(np.uint8) * 255)
+        mask = cv2.bitwise_and(mask, (sat < self.black_s_max).astype(np.uint8) * 255)
+        mask = cv2.bitwise_and(mask, valid_zone)
+
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8), iterations=1)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=1)
 
         lane_msg = Vector3()
         lane_detected = 0
         normalized_error = 0.0
         confidence = 0.0
-        image_center_x = width / 2.0
+        image_center_x = rw / 2.0
         lane_center_x = int(image_center_x)
-        lane_center_y = int(roi.shape[0] / 2)
+        lane_center_y = int(rh / 2)
 
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        valid_contours = [c for c in contours if cv2.contourArea(c) > self.min_pixels]
+        cv2.polylines(roi, [zone_poly], True, (80, 80, 80), 1)
 
         left_candidates = []
         right_candidates = []
 
-        for contour in valid_contours:
-            contour_mask = np.zeros_like(mask)
-            cv2.drawContours(contour_mask, [contour], -1, 255, thickness=cv2.FILLED)
+        for contour in contours:
+            if cv2.contourArea(contour) < self.min_pixels:
+                continue
 
             points = contour.reshape(-1, 2)
             max_y = int(np.max(points[:, 1]))
+            if max_y < int(rh * 0.25):
+                continue
+
+            (_, _), (box_w, box_h), _ = cv2.minAreaRect(contour)
+            long_side = max(box_w, box_h)
+            short_side = max(1.0, min(box_w, box_h))
+            if long_side < self.min_length_px or (long_side / short_side) < self.min_aspect:
+                continue
+
+            contour_mask = np.zeros_like(mask)
+            cv2.drawContours(contour_mask, [contour], -1, 255, thickness=cv2.FILLED)
 
             found = False
-            for offset in [20, 10, 0, 30, 50]:
+            for offset in [15, 8, 0, 25, 40]:
                 sample_y = max_y - offset
-                if 0 <= sample_y < contour_mask.shape[0]:
+                if 0 <= sample_y < rh:
                     xs = np.where(contour_mask[sample_y, :] > 0)[0]
                     if len(xs) > 0:
                         found = True
@@ -137,18 +186,17 @@ class LaneDetectionNode(Node):
             else:
                 right_candidates.append(candidate)
 
-        # Pick closest tape line on each side of image center (Task 2 two-lane safe)
+        # Pick closest inner tape line on each side of image center (Task 2 two-lane safe)
         best_left = max(left_candidates, key=lambda c: c[0]) if left_candidates else None
         best_right = min(right_candidates, key=lambda c: c[0]) if right_candidates else None
 
-        # Validate 40 cm lane width so far-outer tape is rejected
         selected = []
         if best_left is not None and best_right is not None:
             measured_width = best_right[0] - best_left[0]
             avg_y = int((best_left[1] + best_right[1]) / 2)
-            expected_width = self.estimate_lane_width_px(avg_y, roi.shape[0])
+            expected_width = self.estimate_lane_width_px(avg_y, rh)
 
-            if 0.60 * expected_width <= measured_width <= 1.45 * expected_width:
+            if 0.55 * expected_width <= measured_width <= 1.50 * expected_width:
                 selected = [best_left, best_right]
             else:
                 dist_left = abs(image_center_x - best_left[0])
@@ -161,9 +209,7 @@ class LaneDetectionNode(Node):
 
         for line_center_x, sample_y, left_x, right_x, contour in selected:
             cv2.drawContours(roi, [contour], -1, (0, 255, 0), 3)
-            cv2.circle(roi, (left_x, sample_y), 6, (255, 0, 255), -1)
-            cv2.circle(roi, (right_x, sample_y), 6, (255, 0, 255), -1)
-            cv2.circle(roi, (line_center_x, sample_y), 10, (0, 0, 255), -1)
+            cv2.circle(roi, (line_center_x, sample_y), 8, (0, 0, 255), -1)
 
         if len(selected) == 2:
             lane_center_x = int((selected[0][0] + selected[1][0]) / 2)
@@ -172,7 +218,7 @@ class LaneDetectionNode(Node):
             lane_detected = 1
         elif len(selected) == 1:
             line_x, y = selected[0][0], selected[0][1]
-            half_width = self.estimate_lane_width_px(y, roi.shape[0]) // 2
+            half_width = self.estimate_lane_width_px(y, rh) // 2
             lane_center_x = (line_x + half_width) if line_x < image_center_x else (line_x - half_width)
             lane_center_y = y
             confidence = 0.5
@@ -183,14 +229,13 @@ class LaneDetectionNode(Node):
             if len(selected) == 2:
                 lane_width_px = float(max(1, selected[1][0] - selected[0][0]))
             else:
-                lane_width_px = float(max(1, self.estimate_lane_width_px(lane_center_y, roi.shape[0])))
-            # + = robot is left of lane center (lane center appears right of image center)
+                lane_width_px = float(max(1, self.estimate_lane_width_px(lane_center_y, rh)))
             offset_m = ((lane_center_x - image_center_x) / lane_width_px) * self.lane_width_m
-            cv2.circle(roi, (lane_center_x, lane_center_y), 14, (255, 0, 255), -1)
+            cv2.circle(roi, (lane_center_x, lane_center_y), 12, (255, 0, 255), -1)
         else:
             offset_m = float('nan')
 
-        cv2.line(roi, (width // 2, 0), (width // 2, roi.shape[0]), (255, 0, 0), 2)
+        cv2.line(roi, (rw // 2, 0), (rw // 2, rh), (255, 0, 0), 2)
 
         lane_msg.x = float(normalized_error)
         lane_msg.y = float(confidence)
