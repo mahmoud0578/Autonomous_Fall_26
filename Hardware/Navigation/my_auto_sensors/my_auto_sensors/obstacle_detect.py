@@ -35,6 +35,8 @@ class ObstacleDetectorNode(Node):
         self.declare_parameter('min_valid_mm', 40)        # Reject <4 cm housing/wire glare
         self.declare_parameter('threshold_mm', 140)       # 14 cm trigger distance (avoids floor reflections on 50mm wheels)
         self.declare_parameter('debounce_hits', 3)        # Consecutive hits needed to trigger
+        self.declare_parameter('min_sensors_hit', 1)      # Require N ToF sensors below threshold simultaneously
+        self.declare_parameter('enabled_sensors', ['left', 'center', 'right'])
         self.declare_parameter('xshut_pins', [27, 22, 23])
         self.declare_parameter('tof_addresses', [0x30, 0x31, 0x32])
         self.declare_parameter('tof_names', ['left', 'center', 'right'])
@@ -142,11 +144,13 @@ class ObstacleDetectorNode(Node):
 
     def timer_callback(self):
         raw_hit = False
-        hit_source = ''
+        tof_hits = []
         min_distance_m = math.inf
         offset = int(self.get_parameter('offset_mm').value)
         min_valid = int(self.get_parameter('min_valid_mm').value)
         threshold = int(self.get_parameter('threshold_mm').value)
+        min_sensors_hit = max(1, int(self.get_parameter('min_sensors_hit').value))
+        enabled = set(str(s) for s in self.get_parameter('enabled_sensors').value)
         any_error = False
 
         for name, pub in self.tof_pubs.items():
@@ -158,11 +162,11 @@ class ObstacleDetectorNode(Node):
                     if min_valid <= raw_distance < 8000:
                         corrected_mm = max(0, raw_distance - offset)
                         dist_m = corrected_mm / 1000.0
-                        if dist_m < min_distance_m:
-                            min_distance_m = dist_m
-                        if corrected_mm < threshold:
-                            raw_hit = True
-                            hit_source = f'{name}={corrected_mm}mm'
+                        if name in enabled:
+                            if dist_m < min_distance_m:
+                                min_distance_m = dist_m
+                            if corrected_mm < threshold:
+                                tof_hits.append(f'{name}={corrected_mm}mm')
                 except Exception as e:
                     any_error = True
                     now_s = time.time()
@@ -170,6 +174,10 @@ class ObstacleDetectorNode(Node):
                         self.get_logger().error(f'Error reading VL53L0X [{name}]: {e}')
                         self.last_err_log = now_s
             pub.publish(Float32(data=float(dist_m)))
+
+        if len(tof_hits) >= min_sensors_hit:
+            raw_hit = True
+        hit_source = ', '.join(tof_hits)
 
         if any_error:
             self.consec_errors += 1

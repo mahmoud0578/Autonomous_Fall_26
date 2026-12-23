@@ -36,8 +36,8 @@ class MotionSequence(Node):
         self.declare_parameter('auto_start', False)
         self.declare_parameter('lane_shift_dist', 0.40)  # Exact 40 cm center-to-center lane spacing
         self.declare_parameter('turn_angle_deg', 45.0)   # Diagonal switch avoids tape clipping in 40 cm lane
-        self.declare_parameter('pass_dist', 0.45)        # Forward clearance past the obstacle (m)
-        self.declare_parameter('cooldown_sec', 2.0)      # Prevent double-triggering on same obstacle
+        self.declare_parameter('pass_dist', 0.0)         # Hand back to camera lane-follower immediately once straight
+        self.declare_parameter('cooldown_sec', 2.5)      # Prevent double-triggering on same obstacle
 
         self.start = bool(self.get_parameter('auto_start').value)
         self.lane_shift_dist = float(self.get_parameter('lane_shift_dist').value)
@@ -175,11 +175,12 @@ class MotionSequence(Node):
             self.publish_target(self.pose.position.x, self.pose.position.y, self.road_yaw)
             self.state = 4
 
-        # 4 -> Drive forward past obstacle before handing back to lane follower
+        # 4 -> Optional blind forward clearance (0.0 m = hand straight back to camera centering!)
         elif self.state == 4 and self.pid_goal_reached:
-            target_x = self.pose.position.x + self.pass_dist * math.cos(self.road_yaw)
-            target_y = self.pose.position.y + self.pass_dist * math.sin(self.road_yaw)
-            self.publish_target(target_x, target_y, self.road_yaw)
+            if self.pass_dist > 0.02:
+                target_x = self.pose.position.x + self.pass_dist * math.cos(self.road_yaw)
+                target_y = self.pose.position.y + self.pass_dist * math.sin(self.road_yaw)
+                self.publish_target(target_x, target_y, self.road_yaw)
             self.state = 5
 
         # 5 -> Flip active lane, start cooldown, and resume camera lane following

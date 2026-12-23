@@ -217,8 +217,8 @@ class LineFollower(Node):
             self.pub.publish(Twist())
             return
 
-        # Yield control to position_pid_node during Task 2 obstacle avoidance
-        if self.enable_avoidance and (self.obstacle_avoidance or self.obstacle_detected):
+        # Yield control to position_pid_node only while obstacle_avoid_node is actively maneuvering
+        if self.enable_avoidance and self.obstacle_avoidance:
             switch_state = 'SWITCH_LEFT' if self.active_lane == 'RIGHT' else 'SWITCH_RIGHT'
             self.state_pub.publish(String(data=switch_state))
             self.was_avoiding = True
