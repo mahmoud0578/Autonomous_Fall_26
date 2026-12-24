@@ -25,7 +25,7 @@ class DiffDriveOdometryNode(Node):
         self.declare_parameter('track_width', 0.20)
         self.declare_parameter('sign_left', 1.0)
         self.declare_parameter('sign_right', 1.0)
-        self.declare_parameter('swap_front_encoders', True)  # CH0=physical FR, CH1=physical FL
+        self.declare_parameter('swap_front_encoders', False)  # Verified 1-by-1: [FL, FR, BL, BR]
 
         self.r = float(self.get_parameter('wheel_radius').value)
         self.track_width = float(self.get_parameter('track_width').value)

@@ -23,10 +23,10 @@ class DiffDriveControllerNode(Node):
         self.declare_parameter('track_width', 0.20)      # Center-to-center wheel spacing (m)
         self.declare_parameter('use_raw_pwm', True)      # True -> output PWM (-max_pwm..max_pwm)
         self.declare_parameter('four_wheel_drive', True) # Drive all 4 wheels [L, R, L, R]
-        self.declare_parameter('swap_front_wheels', True) # Physical CH0=FR, CH1=FL on chassis wiring
+        self.declare_parameter('swap_front_wheels', False) # Verified 1-by-1: CH0=FL, CH1=FR, CH2=BL, CH3=BR (all fwd)
         self.declare_parameter('max_pwm', 240)           # Peak PWM (matches ESP32 PWM_MAX=240)
         self.declare_parameter('min_pwm', 180)           # Minimum active motor PWM (180..240, never stalls/hums)
-        self.declare_parameter('spin_pwm', 215)          # Crisp symmetric 4WD pure in-place rotation (now all 4 wheels assist!)
+        self.declare_parameter('spin_pwm', 240)          # Full symmetric +/-240 tank-turn PWM for crisp 4WD in-place spins
         self.declare_parameter('ref_wheel_speed', 0.10)  # Wheel linear speed (m/s) that maps to max_pwm
         self.declare_parameter('rpm_gain', 4.0)
         self.declare_parameter('max_cmd', 240)
