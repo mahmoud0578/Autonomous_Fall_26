@@ -45,7 +45,7 @@ class EKFNode(Node):
     def __init__(self):
         super().__init__('ekf_node')
 
-        self.declare_parameter('wheel_radius', 0.0496)  # Calibrated on 2.80 m track (1.412 m raw -> 2.80 m true)
+        self.declare_parameter('wheel_radius', 0.0355)  # 50 mm wheel + effective encoder PPR calibration (2.2/3.0 & 28.6/40.7 cm)
         self.declare_parameter('track_width', 0.20)
         self.declare_parameter('sign_left', 1.0)
         self.declare_parameter('sign_right', 1.0)
